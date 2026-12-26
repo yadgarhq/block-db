@@ -2729,6 +2729,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "yadgar-block-db"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+ "yadgar-dial",
+ "yadgar-lifecycle",
+ "yadgar-store",
+ "yadgar-telemetry",
+]
+
+[[package]]
 name = "yadgar-dial"
 version = "0.1.0"
 source = "git+https://github.com/yadgarhq/dial.git?tag=v0.2.39#7b653bef3d8154abea443452e26a82eeea34863e"
@@ -2758,24 +2776,6 @@ dependencies = [
  "tonic",
  "tracing",
  "x509-parser",
-]
-
-[[package]]
-name = "yadgar-skeleton-db"
-version = "0.1.0"
-dependencies = [
- "rcgen",
- "sqlx",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tonic",
- "tracing",
- "tracing-subscriber",
- "yadgar-dial",
- "yadgar-lifecycle",
- "yadgar-store",
- "yadgar-telemetry",
 ]
 
 [[package]]
