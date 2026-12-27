@@ -1,5 +1,6 @@
-//! The RPCs of `BlockDbService` B4 serves still answer `UNIMPLEMENTED` (stage
-//! B2, criterion 7). B3 serves create, get, list and resolve.
+//! Every RPC of `BlockDbService` is served from B4: B3 serves create, get,
+//! list and resolve, and B4 serves update, delete and `LookupWrite`. Each
+//! refuses a request with no scope before it takes a connection.
 //!
 //! The server under test is the generated `BlockDbServiceServer` around
 //! `BlockDb`, the same pair `main` serves, on a real socket. The client
@@ -101,23 +102,15 @@ async fn answers(ch: &Channel) -> Vec<(&'static str, &'static str, (Code, String
 }
 
 #[tokio::test]
-async fn the_b4_rpcs_answer_unimplemented_and_the_b3_rpcs_are_served() {
+async fn every_rpc_is_served() {
     let ch = serve().await;
     let answers = answers(&ch).await;
     assert_eq!(answers.len(), 7, "BlockDbService declares seven RPCs");
-    for (method, stage, (code, message)) in answers {
-        if stage == "B3" {
-            // Served from B3: a request with no scope is refused before any
-            // connection is taken, so the lazy pool is never dialled.
-            assert_eq!(code, Code::InvalidArgument, "{method}: {message}");
-            assert!(message.contains("scope"), "{method}: {message}");
-            continue;
-        }
-        assert_eq!(code, Code::Unimplemented, "{method}: {message}");
-        assert!(
-            message.contains(method) && message.contains(&format!("stage {stage}")),
-            "{method}: the refusal names the method and stage {stage}, which serves it: {message}"
-        );
+    for (method, _stage, (code, message)) in answers {
+        // A request with no scope is refused before any connection is taken,
+        // so the lazy pool is never dialled.
+        assert_eq!(code, Code::InvalidArgument, "{method}: {message}");
+        assert!(message.contains("scope"), "{method}: {message}");
     }
 }
 

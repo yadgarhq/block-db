@@ -208,6 +208,14 @@ pub fn duplicate(e: &sqlx::Error) -> bool {
         .is_some_and(|d| d.is_unique_violation())
 }
 
+/// Whether `e` is a `CHECK` constraint refusal (MariaDB 4025). Mapped by the
+/// one statement whose `CHECK` is a caller error (the block CAS: content over
+/// its cap), never here in [`internal`]: a 4025 from `block_owner`'s `CHECK`
+/// would be a broken invariant, not the caller's.
+pub fn check_violated(e: &sqlx::Error) -> bool {
+    number(e) == Some(4025)
+}
+
 /// The MariaDB error number of `e`, if it is an engine error.
 fn number(e: &sqlx::Error) -> Option<u16> {
     e.as_database_error()

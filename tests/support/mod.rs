@@ -63,6 +63,15 @@ fn base() -> String {
     }
 }
 
+/// A second, plain connection to the test database `name`, for a test that
+/// holds a transaction open beside the service (the forced interleavings).
+pub async fn connect_to(name: &str) -> sqlx::MySqlConnection {
+    assert_test_db_name(name);
+    sqlx::MySqlConnection::connect(&format!("{}/{name}", base()))
+        .await
+        .expect("second connection")
+}
+
 /// A service and the pool behind it, dropped and recreated per test.
 ///
 /// The POOL is exposed deliberately: the B2 schema assertions reach the tables

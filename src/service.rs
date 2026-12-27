@@ -2,9 +2,10 @@
 //!
 //! STAGE B3 (`plans/the-block-module.md`) serves `CreateBlock` (`write`),
 //! `GetBlock` (`read`), `ListBlocks` (`list`) and `ResolveBlocks` (`resolve`).
-//! What a handler does HERE is read the caller's deadline (ADR-1019), start a
-//! `Call` (D67), hand off, and record what came back. B4 serves update, delete
-//! and `LookupWrite`; until then each answers `UNIMPLEMENTED`, still observed.
+//! STAGE B4 serves `UpdateBlock` and `DeleteBlock` (`write::edit`) and
+//! `LookupWrite` (`lookup`). What a handler does HERE is read the caller's
+//! deadline (ADR-1019), start a `Call` (D67), hand off, and record what came
+//! back.
 //!
 //! NO CALLER GATE YET. No criterion names one: `networkPolicy.clients`
 //! (`[block]`) is the only admission rule.
@@ -65,14 +66,6 @@ fn envelope<T: prost::Message + std::fmt::Debug>(response: &T, rows: u32) -> Out
         rows,
         ..Default::default()
     }
-}
-
-/// The stub's answer: `UNIMPLEMENTED`, naming the RPC and the stage that
-/// serves it.
-pub fn not_yet<T>(rpc: &str, stage: &str) -> Result<T, Status> {
-    Err(Status::unimplemented(format!(
-        "{rpc} is not served yet: block-db serves it from stage {stage}"
-    )))
 }
 
 #[tonic::async_trait]
@@ -145,10 +138,11 @@ impl BlockDbService for BlockDb {
         &self,
         request: Request<UpdateBlockRequest>,
     ) -> Result<Response<UpdateBlockResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "UpdateBlock", Kind::Write, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("UpdateBlock", "B4") },
+            async move { self.update(req, deadline).await },
             |r| envelope(r, 1),
             status_name,
         )
@@ -160,10 +154,11 @@ impl BlockDbService for BlockDb {
         &self,
         request: Request<DeleteBlockRequest>,
     ) -> Result<Response<DeleteBlockResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "DeleteBlock", Kind::Write, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("DeleteBlock", "B4") },
+            async move { self.delete(req, deadline).await },
             |r| envelope(r, 1),
             status_name,
         )
@@ -175,10 +170,11 @@ impl BlockDbService for BlockDb {
         &self,
         request: Request<LookupWriteRequest>,
     ) -> Result<Response<LookupWriteResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "LookupWrite", Kind::Read, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("LookupWrite", "B4") },
+            async move { self.lookup(req, deadline).await },
             |r| envelope(r, 1),
             status_name,
         )

@@ -51,8 +51,14 @@ use crate::txn::{self, duplicate, Fail, Held, Retry};
 /// The claim table (`schema.rs`, migration 3).
 pub const CLAIM_TABLE: &str = "block_write";
 
-/// The rpc name a claim records (D9: a key used for another RPC is refused).
+mod edit;
+
+pub use edit::EDIT_REFUSED;
+
+/// The rpc names a claim records (D9: a key used for another RPC is refused).
 pub const CREATE_BLOCK: &str = "CreateBlock";
+pub const UPDATE_BLOCK: &str = "UpdateBlock";
+pub const DELETE_BLOCK: &str = "DeleteBlock";
 
 /// The cap a create with `byte_cap` 0 gets (ADR-1689).
 pub const DEFAULT_CAP: u32 = 2_048; // ADR-0569-EXCEPTION(CB): a ruled contract bound (ADR-1689), not a knob.
