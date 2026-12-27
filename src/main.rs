@@ -19,7 +19,8 @@ use yadgar_store::migrate::LockOptions;
 use yadgar_store::pool::PoolConfig;
 use yadgar_store::{migrate, probe};
 
-use yadgar_block_db::{boot, rotate, schema};
+use yadgar_block_db::pb::yadgar::block::v1::block_db_service_server::BlockDbServiceServer;
+use yadgar_block_db::{boot, rotate, schema, service::BlockDb};
 
 /// What this module needs of its engine (D69). Addressed, not ranked — so no
 /// vector search and no full-text (D10). Requiring either would make this module
@@ -159,17 +160,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // is REQUESTED; a `timeout` wrapped round the serving future itself would fix
     // its deadline at boot and end the process a few seconds later on every boot,
     // having asked nothing to stop.
-    // THE MODULE'S SERVICES GO HERE. The block serves no RPC: it has no
-    // proto yet. Add the generated server to `routes` (for example
-    // `routes.add_service(FooDbServiceServer::new(FooDb::new(pool)))`) and hand
-    // it `pool`. Until then the pool is held for the life of the server and
-    // closed after the drain.
-    let routes = tonic::service::Routes::default();
-
+    //
+    // `BlockDbService` is the one service here. At stage B2 every RPC
+    // answers UNIMPLEMENTED; the service holds a clone of `pool` for B3, and
+    // this function closes the pool after the drain.
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(server.add_routes(routes).serve_with_shutdown(addr, async {
-        let _ = stop_requested.await;
-    }));
+    let serving = tokio::spawn(
+        server
+            .add_service(BlockDbServiceServer::new(BlockDb::new(pool.clone())))
+            .serve_with_shutdown(addr, async {
+                let _ = stop_requested.await;
+            }),
+    );
     let stop = stop_when(signals, tls_inputs, schedule);
 
     match drain_within(serving, ask_to_stop, stop, DRAIN_BUDGET).await {
@@ -287,7 +289,7 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
     // `ObsoleteRequireTls` on the operator's terminal instead of the paragraph
     // saying which key to set instead. Every refusal in `boot` is written as a
     // sentence for somebody reading a crash loop, and Debug threw all of them
-    // away. `block` has stringified for the same reason since its own transport
+    // away. `yadgarhq/task` has stringified for the same reason since its own transport
     // landed.
     let config = boot::pool_config(|key| std::env::var(key).ok()).map_err(|e| e.to_string())?;
     // The migration lock's wait, read beside the pool's knobs (ledger 814,
