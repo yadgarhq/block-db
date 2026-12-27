@@ -520,7 +520,7 @@ spec:
             # open until probe-and-migrate have finished, so failing repeatedly
             # before that is the intended state rather than a regression. That
             # clause is true HERE and only here — this service owns an engine.
-            # `gateway`, `iam` and `block` own none and say so in their own crate
+            # `gateway`, `iam` and `task` own none and say so in their own crate
             # docs; their charts state the sub-second reason instead.
             #
             # WHAT THIS DOES NOT FIX: a wedged process that keeps its socket open

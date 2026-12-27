@@ -359,8 +359,8 @@ tls:
   # TLS is on. `optional` and `required` verify a caller's certificate against
   # `tls.clientCaSecret` / `tls.clientCaSecretKey` and need `tls.enabled: true`.
   #
-  # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. `block` can
-  # already dial this pod over TLS and does not by default, so turning this on
+  # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. `block`
+  # dials this pod over TLS only when its own chart says so, so turning this on
   # alone breaks the hop rather than securing it: the two flags move together,
   # once certificates exist. The same discipline the attestation cut-over used.
   #
