@@ -302,12 +302,13 @@ async fn governed(
         String::new()
     } else {
         let holes = vec!["?"; scope.team_ids.len()].join(", ");
-        format!(" OR (level = {TEAM} AND owner_key IN ({holes}))")
+        format!(" OR (level = {TEAM} AND owner_key IN ({holes}) AND project_key = '')")
     };
     // AUDIT: only level numbers and placeholders are interpolated.
     let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT id, level FROM block
-          WHERE live_name = ? AND (level IN ({SYSTEM}, {ORG}){team_arm})
+          WHERE live_name = ?
+            AND ((level IN ({SYSTEM}, {ORG}) AND owner_key = '' AND project_key = ''){team_arm})
           ORDER BY level, owner_key LIMIT 1"
     )))
     .bind(name);

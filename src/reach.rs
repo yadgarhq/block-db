@@ -9,9 +9,13 @@
 //!   Resolve also bind `project_key = Scope.project_id` (ADR-1688: exact
 //!   project, no subtree; BQ11 under (a)). List does not: ADR-1692 lists the
 //!   caller's rows in every project.
-//! - TEAM (3): `owner_key IN (Scope.team_ids)`. An empty team list drops the
-//!   arm, never `IN ()`.
-//! - ORG (2) and SYSTEM (1): everyone.
+//! - TEAM (3): `owner_key IN (Scope.team_ids)` and an empty `project_key`.
+//!   An empty team list drops the arm, never `IN ()`.
+//! - ORG (2) and SYSTEM (1): everyone, with the empty `owner_key` and
+//!   `project_key` these rows carry.
+//!
+//! Every arm is a prefix of the unique key `(level, owner_key, project_key,
+//! live_name)`, with empty keys for the governed rows (#808 review).
 //! - Deleted rows: nobody (`deleted_at IS NULL` on every read).
 //!
 //! **`Scope.project_ids` IS NOT READ.** It is the subtree read set (ADR-1785),
@@ -75,11 +79,13 @@ impl<'a> Reach<'a> {
             String::new()
         } else {
             let holes = vec!["?"; self.scope.team_ids.len()].join(", ");
-            format!(" OR ({alias}level = {TEAM} AND {alias}owner_key IN ({holes}))")
+            format!(
+                " OR ({alias}level = {TEAM} AND {alias}owner_key IN ({holes}) AND {alias}project_key = '')"
+            )
         };
         format!(
             "({alias}deleted_at IS NULL AND (({alias}level = {USER} AND {alias}owner_key = ?{project}){team} \
-             OR {alias}level IN ({SYSTEM}, {ORG})))"
+             OR ({alias}level IN ({SYSTEM}, {ORG}) AND {alias}owner_key = '' AND {alias}project_key = '')))"
         )
     }
 

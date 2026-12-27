@@ -106,13 +106,13 @@ impl BlockDb {
             String::new()
         } else {
             let holes = vec!["?"; scope.team_ids.len()].join(", ");
-            format!(" OR (g.level = {TEAM} AND g.owner_key IN ({holes}))")
+            format!(" OR (g.level = {TEAM} AND g.owner_key IN ({holes}) AND g.project_key = '')")
         };
         let mut sql = format!(
             "SELECT {}, CAST(b.level = {USER} AND EXISTS (
                  SELECT 1 FROM block g
                   WHERE g.live_name = b.name AND g.level < {USER}
-                    AND (g.level IN ({SYSTEM}, {ORG}){team_arm})) AS SIGNED) AS shadowed
+                    AND ((g.level IN ({SYSTEM}, {ORG}) AND g.owner_key = '' AND g.project_key = ''){team_arm})) AS SIGNED) AS shadowed
                FROM block b
               WHERE {}",
             columns("b."),
