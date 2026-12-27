@@ -16,8 +16,9 @@ D70 (how the protos get here).
 `PROTO_VERSION`. It declares seven RPCs: `CreateBlock`, `GetBlock`,
 `ListBlocks`, `ResolveBlocks`, `UpdateBlock`, `DeleteBlock` and `LookupWrite`.
 
-**At stage B2 every RPC answers `UNIMPLEMENTED`.** B3 serves create, get, list
-and resolve. B4 serves update, delete and `LookupWrite`.
+**Stage B3 serves `CreateBlock`, `GetBlock`, `ListBlocks` and `ResolveBlocks`,**
+and the owner budget. `UpdateBlock`, `DeleteBlock` and `LookupWrite` answer
+`UNIMPLEMENTED` until B4.
 
 ## The schema
 

@@ -1,12 +1,12 @@
-//! Every RPC of `BlockDbService` answers `UNIMPLEMENTED` (stage B2,
-//! criterion 7). B3 and B4 replace the stubs one by one.
+//! The RPCs of `BlockDbService` B4 serves still answer `UNIMPLEMENTED` (stage
+//! B2, criterion 7). B3 serves create, get, list and resolve.
 //!
 //! The server under test is the generated `BlockDbServiceServer` around
 //! `BlockDb`, the same pair `main` serves, on a real socket. The client
 //! names each method by its full gRPC path, so the test also holds the paths
 //! to the vendored proto (`yadgar.block.v1`, PROTO_VERSION).
 //!
-//! The pool is lazy and never connects: no stub reads the store.
+//! The pool is lazy and never connects: no call here reaches the store.
 
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::codegen::http::uri::PathAndQuery;
@@ -19,7 +19,7 @@ use yadgar_block_db::service::BlockDb;
 
 const PACKAGE_SERVICE: &str = "/yadgar.block.v1.BlockDbService";
 
-/// Serve the stubs on a fresh loopback port and return a channel to them.
+/// Serve the service on a fresh loopback port and return a channel to it.
 async fn serve() -> Channel {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -101,11 +101,18 @@ async fn answers(ch: &Channel) -> Vec<(&'static str, &'static str, (Code, String
 }
 
 #[tokio::test]
-async fn all_seven_rpcs_answer_unimplemented() {
+async fn the_b4_rpcs_answer_unimplemented_and_the_b3_rpcs_are_served() {
     let ch = serve().await;
     let answers = answers(&ch).await;
     assert_eq!(answers.len(), 7, "BlockDbService declares seven RPCs");
     for (method, stage, (code, message)) in answers {
+        if stage == "B3" {
+            // Served from B3: a request with no scope is refused before any
+            // connection is taken, so the lazy pool is never dialled.
+            assert_eq!(code, Code::InvalidArgument, "{method}: {message}");
+            assert!(message.contains("scope"), "{method}: {message}");
+            continue;
+        }
         assert_eq!(code, Code::Unimplemented, "{method}: {message}");
         assert!(
             message.contains(method) && message.contains(&format!("stage {stage}")),
@@ -115,7 +122,7 @@ async fn all_seven_rpcs_answer_unimplemented() {
 }
 
 /// A method the proto does not declare is refused by the generated router,
-/// also as `UNIMPLEMENTED`: the stubs above are the seven declared ones, and
+/// also as `UNIMPLEMENTED`: the seven above are the declared ones, and
 /// the router knows no other.
 #[tokio::test]
 async fn an_undeclared_method_is_unimplemented_too() {

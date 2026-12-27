@@ -6,15 +6,24 @@
 //! connection of its own.
 //!
 //! Stage B2 of `plans/the-block-module.md` built boot, TLS and the schema.
-//! Every RPC answers `UNIMPLEMENTED`: B3 serves create, get, list and resolve;
-//! B4 serves update, delete and `LookupWrite`.
+//! Stage B3 serves create, get, list and resolve, and the owner budget. B4
+//! serves update, delete and `LookupWrite`; until then they answer
+//! `UNIMPLEMENTED`.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod budget;
+pub mod list;
+pub mod reach;
+pub mod read;
+pub mod resolve;
 pub mod rotate;
 pub mod schema;
 pub mod service;
+pub mod setting;
+pub mod txn;
+pub mod write;
 
 /// Generated from the vendored contract (D16, D70).
 ///

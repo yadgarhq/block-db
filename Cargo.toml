@@ -104,16 +104,20 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
+# THE CALLER'S DEADLINE BOUNDS THE POOL WAIT (ADR-1019): `Deadline::of` reads
+# `grpc-timeout`, and `txn::acquire` waits no longer than the caller can still
+# use a connection. A normal dependency from B3, the first stage with handlers.
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
+# The id of a created block is `yadgar:block:<uuidv7>` (D42): time-ordered, so
+# the primary key's inserts stay local.
+uuid = { version = "1", features = ["v7"] }
+# `content_sha256` is the SHA-256 of the content, computed here once.
+sha2 = "0.11"
+
 [build-dependencies]
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-# `tests/chart_request_deadline.rs` reads `min_request_timeout()`, the lowest
-# request timeout a caller can set. A DEV dependency while every RPC answers
-# UNIMPLEMENTED (stage B2). B3's first real handler makes it a normal one:
-# `yadgar_dial::Deadline` bounds the pool wait by the caller's `grpc-timeout`
-# (ADR-1019; yadgarhq/tag-db's `src/txn.rs` is the pattern).
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # `tests/serve_tls.rs` proves the serving transport with REAL handshakes, so it
 # needs a gRPC CLIENT to handshake with — which the shipped binary has no use

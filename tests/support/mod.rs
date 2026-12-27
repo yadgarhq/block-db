@@ -109,6 +109,52 @@ impl World {
     }
 }
 
+impl World {
+    /// The same service against a pool of exactly `max_connections`, for the
+    /// races: they name their own number, so a change to the fixture default
+    /// cannot quietly stop them racing.
+    pub async fn with_pool_size(name: &str, max_connections: u32) -> Self {
+        let migrated = Self::fresh(name).await;
+        migrated.pool.close().await;
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(max_connections)
+            .connect(&format!("{}/{name}", base()))
+            .await
+            .expect("pool");
+        Self {
+            db: BlockDb::new(pool.clone()),
+            pool,
+            applied: migrated.applied,
+        }
+    }
+
+    /// The same service against ONE connection that waits `acquire_timeout`
+    /// for it: the pool the ADR-1019 deadline test exhausts by holding it.
+    ///
+    /// Migrated on the fixture pool first: migration holds two connections
+    /// at once (`store`'s `MIN_CONNECTIONS`).
+    pub async fn exhaustible(name: &str, acquire_timeout: std::time::Duration) -> Self {
+        let migrated = Self::fresh(name).await;
+        migrated.pool.close().await;
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(acquire_timeout)
+            .connect(&format!("{}/{name}", base()))
+            .await
+            .expect("pool");
+        Self {
+            db: BlockDb::new(pool.clone()),
+            pool,
+            applied: migrated.applied,
+        }
+    }
+}
+
+// The block helpers the B3 suites share: scopes, seeds and the RPC calls.
+mod blocks;
+#[allow(unused_imports)]
+pub use blocks::*;
+
 /// The migration lock as `main` builds it, with the chart's shipped wait.
 /// Stated in the TEST because `yadgar-store` has no default for it (ADR-0569).
 pub fn lock() -> yadgar_store::migrate::LockOptions {
