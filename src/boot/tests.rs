@@ -632,3 +632,51 @@ fn a_handler_that_cannot_be_installed_names_both_signals_and_the_response() {
         );
     }
 }
+
+/// The two sweep windows (stage B8, ADR-1721, ADR-1841): unset, empty, not a
+/// number, or outside the bounds refuses naming the variable and the chart
+/// key; a value in range is returned as read. The edges are the bounds
+/// themselves, so a bound moved by one turns this red.
+#[test]
+fn the_sweep_windows_refuse_every_bad_value_by_name() {
+    for bad in [
+        None,
+        Some(""),
+        Some("x"),
+        Some("0"),
+        Some("-3"),
+        Some("3651"),
+    ] {
+        let mut pairs = vec![("RETENTION_CLAIM_DAYS", "30")];
+        if let Some(v) = bad {
+            pairs.push(("RETENTION_TOMBSTONE_DAYS", v));
+        }
+        let err = retention(env_of(&pairs))
+            .expect_err("a bad tombstone window must refuse")
+            .to_string();
+        assert!(err.contains("RETENTION_TOMBSTONE_DAYS"), "{bad:?}: {err}");
+        assert!(err.contains("retention.tombstoneDays"), "{bad:?}: {err}");
+    }
+    for bad in [None, Some(""), Some("x"), Some("1"), Some("3651")] {
+        let mut pairs = vec![("RETENTION_TOMBSTONE_DAYS", "30")];
+        if let Some(v) = bad {
+            pairs.push(("RETENTION_CLAIM_DAYS", v));
+        }
+        let err = retention(env_of(&pairs))
+            .expect_err("a bad claim window must refuse")
+            .to_string();
+        assert!(err.contains("RETENTION_CLAIM_DAYS"), "{bad:?}: {err}");
+        assert!(err.contains("retention.claimDays"), "{bad:?}: {err}");
+    }
+    for (t, c) in [("1", "2"), ("30", "30"), ("3650", "3650")] {
+        let got = retention(env_of(&[
+            ("RETENTION_TOMBSTONE_DAYS", t),
+            ("RETENTION_CLAIM_DAYS", c),
+        ]))
+        .expect("in range");
+        assert_eq!(
+            (got.tombstone_days, got.claim_days),
+            (t.parse().unwrap(), c.parse().unwrap())
+        );
+    }
+}

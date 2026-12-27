@@ -279,6 +279,15 @@ spec:
             # binary; values.yaml carries the bound and its arithmetic.
             - name: DB_MIGRATION_LOCK_TIMEOUT_SECONDS
               value: {{ .Values.database.migrationLockTimeoutSeconds | int64 | quote }}
+            # The two sweep windows (stage B8). The R-b class, as task-db's rows
+            # in the ADR-0705 list (block-db has no table there yet): no key in
+            # values.yaml, so `required` names the key when it is absent; the
+            # schema bounds each. The tombstone window: ADR-1721.
+            - name: RETENTION_TOMBSTONE_DAYS
+              value: {{ required "retention.tombstoneDays is how many days block-db keeps a deleted block before it erases it (1 to 3650). It has no default: set it (ADR-1721)" (dig "tombstoneDays" nil (.Values.retention | default dict)) | int64 | quote }}
+            # The D9 claim replay window: ADR-1841.
+            - name: RETENTION_CLAIM_DAYS
+              value: {{ required "retention.claimDays is the D9 claim replay window in days (2 to 3650). It has no default: set it (ADR-1841)" (dig "claimDays" nil (.Values.retention | default dict)) | int64 | quote }}
             # THE NUMBER THE AUTOSCALER MAY REACH, not the number running now.
             # It is the multiplier in the headroom check above, so wiring
             # replicaCount while KEDA scales to autoscaling.maxReplicas would

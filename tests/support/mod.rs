@@ -164,6 +164,11 @@ mod blocks;
 #[allow(unused_imports)]
 pub use blocks::*;
 
+// The B8 helpers: aged tombstones and claims, and the counts the sweeps move.
+mod sweep;
+#[allow(unused_imports)]
+pub use sweep::*;
+
 /// The migration lock as `main` builds it, with the chart's shipped wait.
 /// Stated in the TEST because `yadgar-store` has no default for it (ADR-0569).
 pub fn lock() -> yadgar_store::migrate::LockOptions {
@@ -337,6 +342,11 @@ pub fn boot_cleartext_env(db_name: &str, password_file: &Path) -> Vec<(String, S
             "DB_MIGRATION_LOCK_TIMEOUT_SECONDS".to_string(),
             "60".to_string(),
         ),
+        // THE TWO SWEEP WINDOWS (stage B8, ADR-1721, ADR-1841): no default,
+        // so the binary refuses to boot without them. 30 is the window the
+        // chart's CI values state.
+        ("RETENTION_TOMBSTONE_DAYS".to_string(), "30".to_string()),
+        ("RETENTION_CLAIM_DAYS".to_string(), "30".to_string()),
         ("LISTEN".to_string(), "127.0.0.1:0".to_string()),
         ("METRICS_LISTEN".to_string(), "127.0.0.1:0".to_string()),
         ("LISTEN_TLS_ENABLED".to_string(), "0".to_string()),

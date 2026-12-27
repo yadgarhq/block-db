@@ -158,6 +158,8 @@ fn an_unset_listen_tls_enabled_names_the_variable_and_the_chart_key() {
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_TOMBSTONE_DAYS", "30"),
+        ("RETENTION_CLAIM_DAYS", "30"),
     ]);
     assert!(
         stderr.contains("LISTEN_TLS_ENABLED"),
@@ -190,6 +192,8 @@ fn an_unset_listen_tls_client_auth_names_the_variable_and_the_chart_key() {
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_TOMBSTONE_DAYS", "30"),
+        ("RETENTION_CLAIM_DAYS", "30"),
         ("LISTEN_TLS_ENABLED", "0"),
     ]);
     assert!(
@@ -264,6 +268,8 @@ fn an_unset_listen_max_concurrent_streams_names_the_variable_and_the_chart_key()
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_TOMBSTONE_DAYS", "30"),
+        ("RETENTION_CLAIM_DAYS", "30"),
         ("LISTEN_TLS_ENABLED", "0"),
         ("LISTEN_TLS_CLIENT_AUTH", "off"),
     ]);
@@ -279,4 +285,89 @@ fn an_unset_listen_max_concurrent_streams_names_the_variable_and_the_chart_key()
         !stderr.contains("Missing"),
         "the operator got the Debug variant, not the sentence: {stderr}"
     );
+}
+
+/// The two sweep windows (stage B8, ADR-1721, ADR-1841) are read right after
+/// the migration lock's wait. Unset, not a number, or outside the bounds
+/// refuses the boot naming the variable and the chart key, as a sentence.
+#[test]
+fn a_bad_sweep_window_names_the_variable_and_the_chart_key() {
+    let base = [
+        ("DB_HOST", "engine.example.invalid"),
+        ("DB_PORT", "13306"),
+        ("DB_NAME", "block_fixture"),
+        ("DB_USER", "block_fixture_user"),
+        ("DB_MAX_CONNECTIONS", "4"),
+        ("REPLICAS", "3"),
+        ("DB_ENGINE_MAX_CONNECTIONS", "200"),
+        ("DB_ENGINE_OPERATOR_RESERVE", "5"),
+        ("DB_ACQUIRE_TIMEOUT_SECONDS", "11"),
+        ("DB_IDLE_TIMEOUT_SECONDS", "600"),
+        ("DB_MAX_LIFETIME_SECONDS", "1800"),
+        ("DB_SSL_MODE", "verify-identity"),
+        ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+    ];
+    let cases: [(&str, &str, Option<&str>, Option<&str>); 7] = [
+        (
+            "RETENTION_TOMBSTONE_DAYS",
+            "retention.tombstoneDays",
+            None,
+            Some("30"),
+        ),
+        (
+            "RETENTION_TOMBSTONE_DAYS",
+            "retention.tombstoneDays",
+            Some("x"),
+            Some("30"),
+        ),
+        (
+            "RETENTION_TOMBSTONE_DAYS",
+            "retention.tombstoneDays",
+            Some("0"),
+            Some("30"),
+        ),
+        (
+            "RETENTION_TOMBSTONE_DAYS",
+            "retention.tombstoneDays",
+            Some("3651"),
+            Some("30"),
+        ),
+        (
+            "RETENTION_CLAIM_DAYS",
+            "retention.claimDays",
+            Some("30"),
+            None,
+        ),
+        (
+            "RETENTION_CLAIM_DAYS",
+            "retention.claimDays",
+            Some("30"),
+            Some("1"),
+        ),
+        (
+            "RETENTION_CLAIM_DAYS",
+            "retention.claimDays",
+            Some("30"),
+            Some("3651"),
+        ),
+    ];
+    for (var, chart_key, tombstone, claim) in cases {
+        let mut vars = base.to_vec();
+        if let Some(v) = tombstone {
+            vars.push(("RETENTION_TOMBSTONE_DAYS", v));
+        }
+        if let Some(v) = claim {
+            vars.push(("RETENTION_CLAIM_DAYS", v));
+        }
+        let stderr = refusal(&vars);
+        assert!(stderr.contains(var), "{tombstone:?}/{claim:?}: {stderr}");
+        assert!(
+            stderr.contains(chart_key),
+            "{tombstone:?}/{claim:?}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("OutOfRange") && !stderr.contains("Unparsable"),
+            "the operator got the Debug variant, not the sentence: {stderr}"
+        );
+    }
 }

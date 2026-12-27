@@ -7,7 +7,8 @@
 //!
 //! Stage B2 of `plans/the-block-module.md` built boot, TLS and the schema.
 //! Stage B3 serves create, get, list and resolve, and the owner budget. B4
-//! serves update, delete and `LookupWrite`.
+//! serves update, delete and `LookupWrite`. B8 erases tombstones and prunes
+//! claims through the shared `yadgar-sweep` crate.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +23,7 @@ pub mod rotate;
 pub mod schema;
 pub mod service;
 pub mod setting;
+pub mod sweep;
 pub mod txn;
 pub mod write;
 

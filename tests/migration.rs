@@ -93,9 +93,9 @@ async fn indexes(pool: &MySqlPool, table: &str) -> Vec<(String, Vec<String>, boo
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_3_with_the_three_tables() {
+async fn an_empty_database_boots_to_migration_5_with_the_three_tables() {
     let w = World::fresh("block_db_migration_boot").await;
-    assert_eq!(w.applied, 3, "migrations 1-3 apply, and no other");
+    assert_eq!(w.applied, 5, "migrations 1-5 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_name LIKE 'block%' \
@@ -144,22 +144,29 @@ async fn the_columns_have_the_planned_types() {
     }
 }
 
-/// The unique key and the owner's primary key, and no other index: the unique
-/// key's `(level, owner_key, ...)` prefix serves B3's reads, and B8 appends the
-/// `deleted_at` index its sweep reads.
+/// The unique key and the owner's primary key: the unique key's
+/// `(level, owner_key, ...)` prefix serves B3's reads, and B8's migration 4
+/// adds `ix_block_deleted`, the `deleted_at` index the tombstone sweep reads.
+/// No other index.
 #[tokio::test]
 async fn the_unique_key_and_the_owner_primary_key_are_in_the_planned_order() {
     let w = World::fresh("block_db_migration_indexes").await;
     let block = indexes(&w.pool, "block").await;
-    let unique: Vec<&String> = block
+    let others: Vec<&String> = block
         .iter()
         .filter(|(n, _, _)| n != "PRIMARY")
         .map(|(n, _, _)| n)
         .collect();
     assert_eq!(
-        unique.len(),
-        1,
-        "one index beside the primary key: {block:?}"
+        others.len(),
+        2,
+        "the unique key and the sweep's index beside the primary key: {block:?}"
+    );
+    assert!(
+        block
+            .iter()
+            .any(|(n, c, u)| n == "ix_block_deleted" && !*u && c == &["deleted_at"]),
+        "the tombstone sweep's index on (deleted_at): {block:?}"
     );
     assert!(
         block
@@ -407,6 +414,12 @@ async fn block_write_has_the_claim_columns_and_key() {
     }
     let (pk, _) = index_columns(&w.pool, "block_write", "PRIMARY").await;
     assert_eq!(pk, ["project_id", "user_id", "idem_key"]);
+    // B8's migration 5: the claim sweep's age index, and no other.
+    let all = indexes(&w.pool, "block_write").await;
+    assert_eq!(all.len(), 2, "{all:?}");
+    let (age, unique) = index_columns(&w.pool, "block_write", "ix_block_write_created").await;
+    assert_eq!(age, ["created_at"]);
+    assert!(!unique);
 }
 
 async fn insert_claim(pool: &MySqlPool, key: &str) -> Result<(), sqlx::Error> {

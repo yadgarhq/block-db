@@ -92,6 +92,11 @@ REQUIRED_NO_DEFAULT = {
     # LISTEN_TLS_CLIENT_AUTH, so the chart has no default for the value that
     # renders it either.
     ("tls", "clientAuth"),
+    # Stage B8 (ADR-1721, ADR-1841): the two sweep windows are in task-db's R-b
+    # class (block-db has no ADR-0705 table yet). The
+    # binary refuses to boot without either, and the estate sets them.
+    ("retention", "tombstoneDays"),
+    ("retention", "claimDays"),
 }
 
 # THE TWO MESSAGE SHAPES MEASURED: 3.20.2 and 4.3.0 (this builder's own pair,
@@ -828,6 +833,10 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "server.limits.keepaliveTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
     "server.limits.maxHeaderListBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576},
     "server.limits.maxConnectionAgeSeconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+    # Stage B8: the sweep windows, bounded as the binary bounds them
+    # (`src/boot/retention.rs`, pinned by `tests/chart_retention.rs`).
+    "retention.tombstoneDays": {"type": "integer", "minimum": 1, "maximum": 3650},
+    "retention.claimDays": {"type": "integer", "minimum": 2, "maximum": 3650},
 }
 
 # The `server` block has ONE shape in all three -db charts (ADR-1006, yaadgaar
@@ -853,6 +862,8 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
         ],
     },
     "server": {"type": "object", "required": ["limits"]},
+    # Stage B8: both sweep windows required, no default (ADR-1721, ADR-1841).
+    "retention": {"type": "object", "required": ["tombstoneDays", "claimDays"]},
     "server.limits": {
         "type": "object",
         "required": [
