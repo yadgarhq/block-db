@@ -19,6 +19,11 @@
 //! `SELECT` opens a read view, and a write that then waits on the owner row
 //! fails with error 1020 once the holder commits. So the claim (an `INSERT`)
 //! and this lock come first, and the reads that name a URN come after it.
+//! Measured in B4 on MariaDB 11.8.9: with a plain read put before this lock,
+//! `tests/concurrency.rs`
+//! `a_delete_behind_an_uncommitted_owner_change_succeeds_once_committed` gets
+//! 1020 on `block_owner`, and a plain read before a `FOR UPDATE` or a CAS on
+//! the block row gets 1020 on `block` (ADR-1852).
 
 use sqlx::{MySql, Row as _, Transaction};
 use tonic::Status;
@@ -98,6 +103,46 @@ pub async fn charge(
     let count: u32 = row.try_get("block_count")?;
     let bytes: u32 = row.try_get("cap_bytes")?;
     Err(Fail::Answer(exhausted(count, bytes)))
+}
+
+/// Take `blocks` blocks and `cap` capped bytes off the owner row this
+/// transaction holds: a delete (1 and its cap) or a cap decrease (0 and the
+/// difference).
+///
+/// A separate statement from [`charge`], not a signed delta: the columns are
+/// `INT UNSIGNED`, and a subtraction below zero is an engine error, not a
+/// refusal. The `>=` guard keeps the statement from reaching one. Zero rows
+/// means the row holds less than a live block's cap, which only a broken
+/// invariant gives: logged, and an opaque `INTERNAL`.
+pub async fn release(
+    tx: &mut Transaction<'_, MySql>,
+    owner: &Owner<'_>,
+    blocks: u32,
+    cap: u32,
+) -> Result<(), Fail> {
+    let done = sqlx::query(
+        "UPDATE block_owner SET block_count = block_count - ?, cap_bytes = cap_bytes - ?
+          WHERE level = ? AND owner_key = ? AND project_key = ?
+            AND block_count >= ? AND cap_bytes >= ?",
+    )
+    .bind(blocks)
+    .bind(cap)
+    .bind(owner.level)
+    .bind(owner.owner_key)
+    .bind(owner.project_key)
+    .bind(blocks)
+    .bind(cap)
+    .execute(&mut **tx)
+    .await?;
+    if done.rows_affected() == 1 {
+        return Ok(());
+    }
+    tracing::error!(
+        blocks,
+        cap,
+        "block-db owner row holds less than the blocks it releases"
+    );
+    Err(Fail::Answer(Status::internal("storage error")))
 }
 
 /// `BLOCK_BUDGET: <n> blocks, <b> of 16384 bytes`, with the values before the

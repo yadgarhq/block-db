@@ -17,8 +17,10 @@ D70 (how the protos get here).
 `ListBlocks`, `ResolveBlocks`, `UpdateBlock`, `DeleteBlock` and `LookupWrite`.
 
 **Stage B3 serves `CreateBlock`, `GetBlock`, `ListBlocks` and `ResolveBlocks`,**
-and the owner budget. `UpdateBlock`, `DeleteBlock` and `LookupWrite` answer
-`UNIMPLEMENTED` until B4.
+and the owner budget. **Stage B4 serves `UpdateBlock`, `DeleteBlock` and
+`LookupWrite`.** An update or a delete takes its claim and a row lock before
+any plain read (ADR-1852), and a cap change or a delete moves the owner budget
+in the same transaction.
 
 ## The schema
 

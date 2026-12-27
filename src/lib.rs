@@ -7,14 +7,14 @@
 //!
 //! Stage B2 of `plans/the-block-module.md` built boot, TLS and the schema.
 //! Stage B3 serves create, get, list and resolve, and the owner budget. B4
-//! serves update, delete and `LookupWrite`; until then they answer
-//! `UNIMPLEMENTED`.
+//! serves update, delete and `LookupWrite`.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
 pub mod budget;
 pub mod list;
+pub mod lookup;
 pub mod reach;
 pub mod read;
 pub mod resolve;

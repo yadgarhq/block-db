@@ -11,8 +11,10 @@ use tonic::{Request, Status};
 use yadgar_block_db::pb::yadgar::block::v1::block_db_service_server::BlockDbService as _;
 use yadgar_block_db::pb::yadgar::block::v1::*;
 use yadgar_block_db::pb::yadgar::common::v1::{
-    Idempotency, InheritedSetting, Level, Scope, SettingValue,
+    Idempotency, InheritedSetting, Level, Meta, Scope, SettingValue,
 };
+
+pub use prost_types::FieldMask;
 
 use super::World;
 
@@ -69,6 +71,49 @@ pub fn fresh_key() -> Option<Idempotency> {
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+pub fn mask(paths: &[&str]) -> Option<FieldMask> {
+    Some(FieldMask {
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+    })
+}
+
+/// A content-only update under `S1`, with a fresh key.
+pub fn update_req(id: &str, expect_version: u64, content: &str) -> UpdateBlockRequest {
+    UpdateBlockRequest {
+        idempotency: fresh_key(),
+        scope: Some(s1()),
+        id: id.into(),
+        expect_version,
+        mask: mask(&["content"]),
+        content: content.into(),
+        ..Default::default()
+    }
+}
+
+/// A cap-only update under `S1`, with a fresh key.
+pub fn cap_req(id: &str, expect_version: u64, byte_cap: u32) -> UpdateBlockRequest {
+    UpdateBlockRequest {
+        idempotency: fresh_key(),
+        scope: Some(s1()),
+        id: id.into(),
+        expect_version,
+        mask: mask(&["byte_cap"]),
+        byte_cap,
+        ..Default::default()
+    }
+}
+
+/// A delete under `scope`, with a fresh key.
+pub fn delete_req(scope: Scope, id: &str, expect_version: u64) -> DeleteBlockRequest {
+    DeleteBlockRequest {
+        idempotency: fresh_key(),
+        scope: Some(scope),
+        id: id.into(),
+        expect_version,
+        ..Default::default()
+    }
 }
 
 pub fn create_req(scope: Scope, name: &str, byte_cap: u32, content: &str) -> CreateBlockRequest {
@@ -191,6 +236,84 @@ impl World {
         .await
         .expect("seed");
         id
+    }
+
+    pub async fn try_update(&self, req: UpdateBlockRequest) -> Result<Meta, Status> {
+        self.db
+            .update_block(Request::new(req))
+            .await
+            .map(|r| r.into_inner().meta.expect("meta"))
+    }
+
+    pub async fn try_delete(&self, req: DeleteBlockRequest) -> Result<(), Status> {
+        self.db.delete_block(Request::new(req)).await.map(|_| ())
+    }
+
+    pub async fn lookup(&self, req: LookupWriteRequest) -> Result<LookupWriteResponse, Status> {
+        self.db
+            .lookup_write(Request::new(req))
+            .await
+            .map(|r| r.into_inner())
+    }
+
+    /// `(version, byte_cap, content, deleted)` of one row, live or not.
+    pub async fn block_row(&self, id: &str) -> (u64, u32, String, bool) {
+        let r = sqlx::query(
+            "SELECT version, byte_cap, content, deleted_at IS NOT NULL AS gone
+               FROM block WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .expect("block row");
+        let gone: i64 = r.get("gone");
+        (
+            r.get("version"),
+            r.get("byte_cap"),
+            r.get("content"),
+            gone == 1,
+        )
+    }
+
+    /// THE ATTEMPT SEAM (B4). A MyISAM table, which a rollback does not
+    /// undo, and a trigger that logs every claim `INSERT` into `block_write`.
+    /// The claim is the first statement of every attempt of a write that
+    /// carries a key, so one row per attempt. A call with no key takes no
+    /// claim and is not counted.
+    pub async fn count_attempts(&self) {
+        for ddl in [
+            "CREATE TABLE attempts (idem_key VARCHAR(255) NOT NULL, rpc VARCHAR(64) NOT NULL) \
+             ENGINE=MyISAM",
+            "CREATE TRIGGER count_attempts BEFORE INSERT ON block_write FOR EACH ROW \
+             INSERT INTO attempts (idem_key, rpc) VALUES (NEW.idem_key, NEW.rpc)",
+        ] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+                .execute(&self.pool)
+                .await
+                .expect("attempt seam");
+        }
+    }
+
+    /// Attempts per key, as the seam logged them.
+    pub async fn attempts(&self) -> Vec<(String, i64)> {
+        sqlx::query(
+            "SELECT idem_key, COUNT(*) AS n FROM attempts GROUP BY idem_key ORDER BY idem_key",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .expect("attempts")
+        .into_iter()
+        .map(|r| (r.get("idem_key"), r.get("n")))
+        .collect()
+    }
+
+    /// Every attempt the seam logged.
+    pub async fn attempt_total(&self) -> i64 {
+        sqlx::query("SELECT COUNT(*) AS n FROM attempts")
+            .fetch_one(&self.pool)
+            .await
+            .expect("attempts")
+            .get("n")
     }
 
     /// "Soft-deleted by SQL": `DeleteBlock` is B4's.
