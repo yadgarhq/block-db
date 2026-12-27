@@ -36,3 +36,11 @@ tls:
 # both files to `[block]`.
 networkPolicy:
   clients: [block]
+#
+# retention: stage B8 (ADR-1721, ADR-1841) gives both sweep windows no
+# default; the schema requires them and the estate sets them. 30 is the window
+# the plan's tests use, so every offline render here renders one. KEEP THIS
+# BLOCK LAST: `scripts/tests/test_retention.py` cuts it off to render without.
+retention:
+  tombstoneDays: 30
+  claimDays: 30

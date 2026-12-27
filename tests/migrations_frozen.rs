@@ -14,7 +14,7 @@
 
 use yadgar_block_db::schema;
 
-const FROZEN: [(u64, &str, &str); 3] = [
+const FROZEN: [(u64, &str, &str); 5] = [
     (
         1,
         "create_block",
@@ -29,6 +29,18 @@ const FROZEN: [(u64, &str, &str); 3] = [
         3,
         "block_write_claim",
         "ac068a1d30efb01c668f6ec2cf932d25561ca877660bb90124d6f99f4033aebc",
+    ),
+    // Stage B8: the two indexes the sweeps read, one `CREATE INDEX` each,
+    // because argocd's E4 gate admits one statement per migration (ADR-1099).
+    (
+        4,
+        "block_deleted_index",
+        "1c0b3c2acb73664505155e4e0d98f690711a7243932d5e86ed6b1f39973ff991",
+    ),
+    (
+        5,
+        "block_write_created_index",
+        "b8cebacd75fb8e03207e852ddbd1157e5c7fa93e865e20cd1c76ee232b90e187",
     ),
 ];
 

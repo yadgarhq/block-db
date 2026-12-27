@@ -7,10 +7,11 @@
 //! One function each rather than one list of literals: a migration is an
 //! independent, immutable unit, and a name puts its reasoning next to its SQL.
 //!
-//! EACH MIGRATION IS ONE `CREATE TABLE`, a plain string literal: the argocd E4
-//! pin audit admits it without a human only as class A (ADR-1099), and a second
-//! statement, a `format!` or a table option other than ENGINE, CHARSET, COLLATE
-//! and COMMENT is red there.
+//! EACH MIGRATION IS ONE STATEMENT, a plain string literal: the argocd E4 pin
+//! audit admits a `CREATE TABLE` without a human only as class A and a
+//! non-unique `CREATE INDEX` as class B (ADR-1099), and a second statement, a
+//! `format!` or a table option other than ENGINE, CHARSET, COLLATE and COMMENT
+//! is red there.
 //!
 //! EVERY TABLE IS `utf8mb4_nopad_bin` (#1107). Ids, keys, names and claim keys
 //! compare byte for byte, with no case or accent folding and no trailing-space
@@ -22,9 +23,9 @@
 //! `tests/migration.rs` holds every table to it.
 //!
 //! LATER MIGRATIONS ARE APPENDED BY THEIR OWN STAGES (`plans/the-block-module.md`,
-//! "Schema"): B8 adds the indexes its two sweeps read; the seeds plan's SD-B2
-//! adds `origin`, `seed_key` and `block_sync_lock`. The migration order is the
-//! merge order.
+//! "Schema"): B8 adds the indexes its two sweeps read (migrations 4 and 5); the
+//! seeds plan's SD-B2 adds `origin`, `seed_key` and `block_sync_lock`. The
+//! migration order is the merge order.
 
 use yadgar_store::migrate::{Migration, MigrationError, MigrationSet};
 
@@ -33,6 +34,8 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         create_block(),
         create_block_owner(),
         block_write_claim(),
+        block_deleted_index(),
+        block_write_created_index(),
     ])
 }
 
@@ -135,5 +138,50 @@ fn block_write_claim() -> Migration {
                   PRIMARY KEY (project_id, user_id, idem_key)
               ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin"
             .into(),
+    }
+}
+
+/// The tombstone sweep's index (stage B8, ADR-1719 BGQ5).
+///
+/// The sweep erases `block` rows whose `deleted_at` is older than
+/// `retention.tombstoneDays`, in batches of 1,000 ordered by `deleted_at`. No
+/// other index starts with `deleted_at`, so without this one every batch scans
+/// the table and locks every row it reads. A live row's `deleted_at` is NULL,
+/// which no `deleted_at < ?` range reaches.
+///
+/// **TWO MIGRATIONS, NOT THE PLAN'S ONE.** The plan appends one migration with
+/// both indexes. The two indexes are on two tables, and the argocd E4 gate
+/// refuses a migration of more than one statement (ADR-1099), so each index is
+/// its own migration: this one and [`block_write_created_index`].
+///
+/// **`CREATE INDEX`, NOT `ALTER TABLE … ADD INDEX`**, as project-db's migration
+/// 9: E4 admits `ALTER TABLE` only for `ADD COLUMN`, and a non-unique
+/// `CREATE INDEX` is class B. MariaDB 11.8 builds a secondary InnoDB index in
+/// place and without a write lock by default.
+///
+/// **`IF NOT EXISTS`, BECAUSE DDL IS NOT TRANSACTIONAL:** if the index is built
+/// and the ledger row is not written, the next boot applies this again instead
+/// of failing on a duplicate index name.
+fn block_deleted_index() -> Migration {
+    Migration {
+        version: 4,
+        name: "block_deleted_index".into(),
+        sql: "CREATE INDEX IF NOT EXISTS ix_block_deleted ON block (deleted_at)".into(),
+    }
+}
+
+/// The claim sweep's index (stage B8, ADR-1841), the claim table's age index as
+/// background B1 adds it to task-db.
+///
+/// The sweep deletes `block_write` claims older than `retention.claimDays`, in
+/// batches of 1,000 ordered by `created_at`. The primary key
+/// `(project_id, user_id, idem_key)` is not ordered by time. The reasons for
+/// one statement, `CREATE INDEX` and `IF NOT EXISTS` are
+/// [`block_deleted_index`]'s.
+fn block_write_created_index() -> Migration {
+    Migration {
+        version: 5,
+        name: "block_write_created_index".into(),
+        sql: "CREATE INDEX IF NOT EXISTS ix_block_write_created ON block_write (created_at)".into(),
     }
 }

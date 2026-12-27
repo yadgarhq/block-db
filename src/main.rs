@@ -20,7 +20,7 @@ use yadgar_store::pool::PoolConfig;
 use yadgar_store::{migrate, probe};
 
 use yadgar_block_db::pb::yadgar::block::v1::block_db_service_server::BlockDbServiceServer;
-use yadgar_block_db::{boot, rotate, schema, service::BlockDb};
+use yadgar_block_db::{boot, rotate, schema, service::BlockDb, sweep};
 
 /// What this module needs of its engine (D69). Addressed, not ranked — so no
 /// vector search and no full-text (D10). Requiring either would make this module
@@ -109,6 +109,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         secret,
         tls_inputs,
         schedule,
+        retention,
     } = configure()?;
 
     // 1. PROBE and 2. MIGRATE, in that order and neither optional. The whole of
@@ -123,6 +124,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // that makes a failure LOUD — if the watcher below dies, this gauge still
     // shows the loaded leaf ageing out.
     tls_inputs.export_not_after();
+
+    // THE TOMBSTONE AND CLAIM SWEEPS (stage B8, ADR-1719, ADR-1841), after the
+    // migrations and the exporter, so their counters reach the recorder. The
+    // loops, their first passes now, and their stop on SIGTERM are the
+    // `yadgar-sweep` crate's; a failed pass is counted and logged and never
+    // ends this process. Every replica runs them (ADR-1722 BGQ10).
+    let sweep_signals = boot::shutdown().map_err(|e| e.to_string())?;
+    sweep::start(pool.clone(), retention, sweep_signals)?;
 
     let addr: SocketAddr = parse_listen_addr("LISTEN", &env_required("LISTEN")?)?;
 
@@ -152,6 +161,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         rotation_poll_secs = schedule.poll().as_secs(),
         rotation_splay_max_secs = schedule.splay_max().as_secs(),
         drain_budget_secs = DRAIN_BUDGET.as_secs(),
+        retention.tombstoneDays = retention.tombstone_days,
+        retention.claimDays = retention.claim_days,
         "block-db listening"
     );
 
@@ -272,6 +283,7 @@ struct Configured {
     secret: Secret,
     tls_inputs: rotate::Inputs,
     schedule: rotate::Schedule,
+    retention: sweep::Retention,
 }
 
 /// Read the environment and the mounted files, refusing rather than guessing.
@@ -295,6 +307,8 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
     // ADR-0837). `store` has no default for it any more.
     let migration_lock =
         boot::migration_lock(|key| std::env::var(key).ok()).map_err(|e| e.to_string())?;
+    // The two sweep windows (stage B8, ADR-1721, ADR-1841): no default.
+    let retention = boot::retention(|key| std::env::var(key).ok()).map_err(|e| e.to_string())?;
 
     // THE LISTENER'S transport, read and CHECKED before anything else — the PEM
     // decoded, the certificate matched against its key. A deployment that asked
@@ -386,6 +400,7 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
         secret,
         tls_inputs,
         schedule,
+        retention,
     })
 }
 
@@ -428,69 +443,8 @@ async fn probe_and_migrate(
     Ok(pool)
 }
 
+// The binary's unit tests, in a file of their own so this entry point stays
+// under the shared 500-line ceiling (`complexity`) with the sweeps wired.
 #[cfg(test)]
-mod tests {
-    use super::{env_required, parse_listen_addr};
-
-    /// MUTATION: reverting to a bare `.parse()?` turns this red — the
-    /// message becomes the standard library's "invalid socket address
-    /// syntax", naming neither `LISTEN` nor the value.
-    #[test]
-    fn an_unusable_address_names_the_key_and_the_value() {
-        let err = parse_listen_addr("LISTEN", "notanaddr").unwrap_err();
-        assert!(err.contains("LISTEN"), "must name the variable: {err}");
-        assert!(err.contains("notanaddr"), "must show the value: {err}");
-    }
-
-    #[test]
-    fn a_usable_address_is_returned_verbatim() {
-        let addr = parse_listen_addr("LISTEN", "0.0.0.0:50051").unwrap();
-        assert_eq!(addr.to_string(), "0.0.0.0:50051");
-    }
-
-    // Each test owns a UNIQUE key. `std::env` is process-global and `cargo test`
-    // runs these on threads of one process, so tests sharing a variable name
-    // would pass or fail depending on scheduling.
-
-    /// The case a naive test omits, and the only one that proves the value is
-    /// USED. A test that merely asserts "boot succeeds" passes just as happily
-    /// with a compiled-in default still in place behind the read.
-    #[test]
-    fn a_set_value_is_returned_verbatim() {
-        std::env::set_var("YADGAR_TEST_BLOCK_DB_PRESENT", "0.0.0.0:50051");
-        assert_eq!(
-            env_required("YADGAR_TEST_BLOCK_DB_PRESENT").as_deref(),
-            Ok("0.0.0.0:50051")
-        );
-    }
-
-    #[test]
-    fn an_absent_knob_refuses_and_names_itself() {
-        std::env::remove_var("YADGAR_TEST_BLOCK_DB_ABSENT");
-        let err = env_required("YADGAR_TEST_BLOCK_DB_ABSENT").unwrap_err();
-        assert!(
-            err.contains("YADGAR_TEST_BLOCK_DB_ABSENT"),
-            "the refusal must name the knob, got: {err}"
-        );
-        assert!(err.contains("NOT SET"), "got: {err}");
-    }
-
-    /// **THE CASE THAT DISCRIMINATES.** Helm renders an unset value as `""`, so
-    /// a nulled chart value arrives here as set-but-empty rather than as absent.
-    /// An implementation that collapses the two into one branch is the defect
-    /// this estate found three separate times in one week, so the messages are
-    /// asserted to DIFFER rather than merely to exist.
-    #[test]
-    fn an_empty_knob_refuses_with_its_own_message() {
-        std::env::set_var("YADGAR_TEST_BLOCK_DB_EMPTY", "");
-        std::env::remove_var("YADGAR_TEST_BLOCK_DB_EMPTY_ABSENT");
-        let empty = env_required("YADGAR_TEST_BLOCK_DB_EMPTY").unwrap_err();
-        let absent = env_required("YADGAR_TEST_BLOCK_DB_EMPTY_ABSENT").unwrap_err();
-        assert!(empty.contains("set but EMPTY"), "got: {empty}");
-        assert!(
-            empty.replace("YADGAR_TEST_BLOCK_DB_EMPTY", "K")
-                != absent.replace("YADGAR_TEST_BLOCK_DB_EMPTY_ABSENT", "K"),
-            "empty and absent must not share one message"
-        );
-    }
-}
+#[path = "main/tests.rs"]
+mod tests;
