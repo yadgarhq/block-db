@@ -161,9 +161,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // its deadline at boot and end the process a few seconds later on every boot,
     // having asked nothing to stop.
     //
-    // `BlockDbService` is the one service here. At stage B2 every RPC
-    // answers UNIMPLEMENTED; the service holds a clone of `pool` for B3, and
-    // this function closes the pool after the drain.
+    // `BlockDbService` is the one service here. It holds a clone of `pool`,
+    // and this function closes the pool after the drain.
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(
         server

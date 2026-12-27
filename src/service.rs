@@ -1,15 +1,17 @@
 //! `BlockDbService`: the RPC surface and its instrumentation.
 //!
-//! STAGE B2: EVERY RPC ANSWERS `UNIMPLEMENTED` (`plans/the-block-module.md`).
-//! Each handler still starts a `Call` (D67), so the stub is observed like the
-//! RPC that replaces it: B3 serves create, get, list and resolve; B4 serves
-//! update, delete and `LookupWrite`.
+//! STAGE B3 (`plans/the-block-module.md`) serves `CreateBlock` (`write`),
+//! `GetBlock` (`read`), `ListBlocks` (`list`) and `ResolveBlocks` (`resolve`).
+//! What a handler does HERE is read the caller's deadline (ADR-1019), start a
+//! `Call` (D67), hand off, and record what came back. B4 serves update, delete
+//! and `LookupWrite`; until then each answers `UNIMPLEMENTED`, still observed.
 //!
-//! NO CALLER GATE YET. The B2 criteria name none: `networkPolicy.clients`
-//! (`[block]`) is this stage's only admission rule.
+//! NO CALLER GATE YET. No criterion names one: `networkPolicy.clients`
+//! (`[block]`) is the only admission rule.
 
 use sqlx::MySqlPool;
 use tonic::{Request, Response, Status};
+use yadgar_dial::Deadline;
 use yadgar_telemetry::estimator::Class;
 use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
@@ -32,7 +34,7 @@ impl BlockDb {
         Self { pool }
     }
 
-    /// The pool every RPC runs its one transaction on (D5), from B3 on.
+    /// The pool every RPC runs its one transaction on (D5).
     pub fn pool(&self) -> &MySqlPool {
         &self.pool
     }
@@ -52,15 +54,15 @@ fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
     }
 }
 
-/// What a handler records on success. No stub succeeds; the RPCs that replace
-/// them keep this shape.
-fn envelope<T: prost::Message + std::fmt::Debug>(response: &T) -> Outcome {
+/// What a handler records on success. `rows` is the one field that differs:
+/// a list or a resolved set counts its rows.
+fn envelope<T: prost::Message + std::fmt::Debug>(response: &T, rows: u32) -> Outcome {
     Outcome {
         status: "OK",
         payload: format!("{response:?}"),
         encoded_bytes: Some(prost::Message::encoded_len(response) as u64),
         class: Class::Envelope,
-        rows: 1,
+        rows,
         ..Default::default()
     }
 }
@@ -79,11 +81,12 @@ impl BlockDbService for BlockDb {
         &self,
         request: Request<CreateBlockRequest>,
     ) -> Result<Response<CreateBlockResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "CreateBlock", Kind::Write, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("CreateBlock", "B3") },
-            envelope,
+            async move { self.create(req, deadline).await },
+            |r| envelope(r, 1),
             status_name,
         )
         .await
@@ -94,11 +97,12 @@ impl BlockDbService for BlockDb {
         &self,
         request: Request<GetBlockRequest>,
     ) -> Result<Response<GetBlockResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "GetBlock", Kind::Read, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("GetBlock", "B3") },
-            envelope,
+            async move { self.get(req, deadline).await },
+            |r| envelope(r, 1),
             status_name,
         )
         .await
@@ -109,11 +113,12 @@ impl BlockDbService for BlockDb {
         &self,
         request: Request<ListBlocksRequest>,
     ) -> Result<Response<ListBlocksResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "ListBlocks", Kind::Read, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("ListBlocks", "B3") },
-            envelope,
+            async move { self.list(req, deadline).await },
+            |r| envelope(r, r.blocks.len() as u32),
             status_name,
         )
         .await
@@ -124,11 +129,12 @@ impl BlockDbService for BlockDb {
         &self,
         request: Request<ResolveBlocksRequest>,
     ) -> Result<Response<ResolveBlocksResponse>, Status> {
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "ResolveBlocks", Kind::Read, tel_scope(&req.scope));
         call.run(
-            async move { not_yet("ResolveBlocks", "B3") },
-            envelope,
+            async move { self.resolve(req, deadline).await },
+            |r| envelope(r, r.blocks.len() as u32),
             status_name,
         )
         .await
@@ -143,7 +149,7 @@ impl BlockDbService for BlockDb {
         let call = Call::start(SERVICE, "UpdateBlock", Kind::Write, tel_scope(&req.scope));
         call.run(
             async move { not_yet("UpdateBlock", "B4") },
-            envelope,
+            |r| envelope(r, 1),
             status_name,
         )
         .await
@@ -158,7 +164,7 @@ impl BlockDbService for BlockDb {
         let call = Call::start(SERVICE, "DeleteBlock", Kind::Write, tel_scope(&req.scope));
         call.run(
             async move { not_yet("DeleteBlock", "B4") },
-            envelope,
+            |r| envelope(r, 1),
             status_name,
         )
         .await
@@ -173,7 +179,7 @@ impl BlockDbService for BlockDb {
         let call = Call::start(SERVICE, "LookupWrite", Kind::Read, tel_scope(&req.scope));
         call.run(
             async move { not_yet("LookupWrite", "B4") },
-            envelope,
+            |r| envelope(r, 1),
             status_name,
         )
         .await
