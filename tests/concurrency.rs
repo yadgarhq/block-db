@@ -172,6 +172,85 @@ async fn a_delete_behind_an_uncommitted_owner_change_succeeds_once_committed() {
     assert_eq!(w.attempts().await, vec![("kd".into(), 1)]);
 }
 
+/// Wait until a call in the database `name` runs the owner-row lock
+/// (`budget::lock_owner`'s `INSERT INTO block_owner`), and panic after 10 s.
+/// The held change keeps that statement from finishing, so a statement seen
+/// running is a statement waiting on the owner row: the forced interleaving
+/// commits only after this, not after a sleep. `PROCESSLIST` and not
+/// `INNODB_TRX`: on MariaDB 11.8 the waiting transaction was measured absent
+/// from `INNODB_TRX` while its statement showed here.
+async fn wait_for_the_owner_lock(w: &World, name: &str) {
+    let give_up = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST \
+             WHERE DB = ? AND INFO LIKE 'INSERT INTO block_owner%'",
+        )
+        .bind(name)
+        .fetch_one(&w.pool)
+        .await
+        .expect("processlist");
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < give_up,
+            "no call in {name} reached the owner-row lock"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The same hazard on the CAP path (#1242): a second connection holds an
+/// uncommitted change of the OWNER row (a create of another block) while a
+/// cap raise runs, and commits once the raise waits on the owner row. The
+/// raise succeeds in one attempt, and the budget counts both writes and the
+/// raise. Any plain read before `budget::lock_owner` in the cap branch
+/// answers `INTERNAL` here (1020 on `block_owner`). The bump test above
+/// holds the BLOCK row, so it misses such a read when the block row is
+/// locked first: only this test pins the owner-row arm.
+#[tokio::test]
+async fn a_cap_change_behind_an_uncommitted_owner_change_succeeds_once_committed() {
+    let name = "block_db_concurrency_owner_cap";
+    let w = World::fresh(name).await;
+    let id = w.create(s1(), "rules", 2048, "r").await;
+    w.count_attempts().await;
+    let mut other = connect_to(name).await;
+    let mut tx = other.begin().await.expect("begin");
+    sqlx::query(
+        "INSERT INTO block (id, project_id, owner_user_id, team_id, visibility, created_by, \
+         updated_by, level, owner_key, project_key, name, byte_cap, content, content_bytes, \
+         content_sha256) VALUES ('yadgar:block:00000000-0000-7000-8000-00000000f00d', \
+         'acme/a', 'u1', '', 1, 'u1', 'u1', 4, 'u1', 'acme/a', 'side', 1, '', 0, \
+         UNHEX(SHA2('', 256)))",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("uncommitted block");
+    sqlx::query(
+        "UPDATE block_owner SET block_count = block_count + 1, cap_bytes = cap_bytes + 1 \
+         WHERE level = 4 AND owner_key = 'u1' AND project_key = 'acme/a'",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("uncommitted owner change");
+
+    let mut req = cap_req(&id, 1, 4096);
+    req.idempotency = key("kc");
+    let cap = w.try_update(req);
+    let commit = async {
+        wait_for_the_owner_lock(&w, name).await;
+        tx.commit().await.expect("commit");
+    };
+    let (answer, ()) = tokio::join!(cap, commit);
+    let meta = answer.expect("the cap raise succeeds behind the committed change");
+    assert_eq!(meta.version, 2);
+    assert_eq!(w.block_row(&id).await, (2, 4096, "r".into(), false));
+    assert_eq!(w.owner_row(USER, U1, P_A).await, Some((2, 2048 + 1 + 2048)));
+    assert_eq!(w.live_count(USER, U1, P_A).await, 2);
+    assert_eq!(w.attempts().await, vec![("kc".into(), 1)]);
+}
+
 /// Criterion 10: the delete of `rules` and a create of a second `rules` for
 /// the same owner and project, in two connections at once. The delete
 /// succeeds; the create succeeds or answers `ALREADY_EXISTS`; neither answers
