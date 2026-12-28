@@ -21,9 +21,6 @@ use sqlx::Connection as _;
 use support::*;
 use tonic::Code;
 
-/// How long the second connection holds its change open while the call waits.
-const HOLD: Duration = Duration::from_millis(500);
-
 /// A trigger that makes the engine raise error 1213 on every UPDATE of a
 /// block row, so the real error number travels the driver, `Fail::Deadlock`
 /// and `Retry`. It is not a lock cycle: a cycle cannot repeat on every attempt.
@@ -109,8 +106,16 @@ async fn a_write_behind_an_uncommitted_bump_is_refused_once_committed() {
                 }
             }
         };
+        // A content update has no owner lock: its CAS `UPDATE` is its first
+        // row lock. A cap change and a delete lock the owner row first (the
+        // test does not hold it), then wait in the block row's `FOR UPDATE`.
+        let first_lock = if write == "content" {
+            "UPDATE block SET"
+        } else {
+            "SELECT byte_cap, content_bytes FROM block"
+        };
         let commit = async {
-            tokio::time::sleep(HOLD).await;
+            wait_for_a_statement(&w, name, first_lock).await;
             tx.commit().await.expect("commit");
         };
         let (answer, ()) = tokio::join!(call, commit);
@@ -162,7 +167,7 @@ async fn a_delete_behind_an_uncommitted_owner_change_succeeds_once_committed() {
     req.idempotency = key("kd");
     let delete = w.try_delete(req);
     let commit = async {
-        tokio::time::sleep(HOLD).await;
+        wait_for_a_statement(&w, name, "INSERT INTO block_owner").await;
         tx.commit().await.expect("commit");
     };
     let (answer, ()) = tokio::join!(delete, commit);
@@ -172,30 +177,35 @@ async fn a_delete_behind_an_uncommitted_owner_change_succeeds_once_committed() {
     assert_eq!(w.attempts().await, vec![("kd".into(), 1)]);
 }
 
-/// Wait until a call in the database `name` runs the owner-row lock
-/// (`budget::lock_owner`'s `INSERT INTO block_owner`), and panic after 10 s.
-/// The held change keeps that statement from finishing, so a statement seen
-/// running is a statement waiting on the owner row: the forced interleaving
-/// commits only after this, not after a sleep. `PROCESSLIST` and not
+/// Wait until a call in the database `name` runs a statement that starts with
+/// `prefix`, and panic after 10 s. Each forced interleaving passes the prefix
+/// of the call's first locking statement (the owner row's `INSERT INTO
+/// block_owner`, the block row's `FOR UPDATE` read or CAS `UPDATE`) and
+/// commits its held change only after this, not after a sleep. The held change
+/// keeps that statement from finishing, so a statement seen running is running
+/// and likely waiting on the held lock, though not certainly: it may have just
+/// started. A call that never reached the statement
+/// fails the poll instead of passing on committed state. `PROCESSLIST` and not
 /// `INNODB_TRX`: on MariaDB 11.8 the waiting transaction was measured absent
 /// from `INNODB_TRX` while its statement showed here.
-async fn wait_for_the_owner_lock(w: &World, name: &str) {
+async fn wait_for_a_statement(w: &World, name: &str, prefix: &str) {
     let give_up = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let waiting: i64 = sqlx::query_scalar(
+        let running: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM information_schema.PROCESSLIST \
-             WHERE DB = ? AND INFO LIKE 'INSERT INTO block_owner%'",
+             WHERE DB = ? AND INFO LIKE CONCAT(?, '%')",
         )
         .bind(name)
+        .bind(prefix)
         .fetch_one(&w.pool)
         .await
         .expect("processlist");
-        if waiting > 0 {
+        if running > 0 {
             return;
         }
         assert!(
             tokio::time::Instant::now() < give_up,
-            "no call in {name} reached the owner-row lock"
+            "no call in {name} ran {prefix:?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -239,7 +249,7 @@ async fn a_cap_change_behind_an_uncommitted_owner_change_succeeds_once_committed
     req.idempotency = key("kc");
     let cap = w.try_update(req);
     let commit = async {
-        wait_for_the_owner_lock(&w, name).await;
+        wait_for_a_statement(&w, name, "INSERT INTO block_owner").await;
         tx.commit().await.expect("commit");
     };
     let (answer, ()) = tokio::join!(cap, commit);
