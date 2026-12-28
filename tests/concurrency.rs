@@ -189,6 +189,14 @@ async fn a_delete_behind_an_uncommitted_owner_change_succeeds_once_committed() {
 /// `INNODB_TRX`: on MariaDB 11.8 the waiting transaction was measured absent
 /// from `INNODB_TRX` while its statement showed here.
 async fn wait_for_a_statement(w: &World, name: &str, prefix: &str) {
+    wait_for_statements(w, name, prefix, 1).await;
+}
+
+/// [`wait_for_a_statement`] for `n` calls: wait until at least `n` statements
+/// in the database `name` start with `prefix`, and panic after 10 s. A test
+/// that starts two calls one at a time waits for 1, then for 2, so it knows
+/// both calls are queued on the held lock, in that order, before it commits.
+async fn wait_for_statements(w: &World, name: &str, prefix: &str, n: i64) {
     let give_up = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let running: i64 = sqlx::query_scalar(
@@ -200,12 +208,12 @@ async fn wait_for_a_statement(w: &World, name: &str, prefix: &str) {
         .fetch_one(&w.pool)
         .await
         .expect("processlist");
-        if running > 0 {
+        if running >= n {
             return;
         }
         assert!(
             tokio::time::Instant::now() < give_up,
-            "no call in {name} ran {prefix:?}"
+            "fewer than {n} calls in {name} ran {prefix:?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -259,6 +267,102 @@ async fn a_cap_change_behind_an_uncommitted_owner_change_succeeds_once_committed
     assert_eq!(w.owner_row(USER, U1, P_A).await, Some((2, 2048 + 1 + 2048)));
     assert_eq!(w.live_count(USER, U1, P_A).await, 2);
     assert_eq!(w.attempts().await, vec![("kc".into(), 1)]);
+}
+
+/// ADR-1852's order between two budget-changing writes of ONE block. A second
+/// connection holds the owner row. The test starts one call (the cap raise
+/// when `cap_first`, else the delete), waits
+/// until it waits on the owner row, starts the other, waits until both wait
+/// there, and commits. The owner row is granted in that order (FIFO).
+///
+/// Both calls lock the owner row, then the block row, so they run one after
+/// the other: the first succeeds, the second reads the bumped version and
+/// answers `FAILED_PRECONDITION`, each in one attempt. A call that locks the
+/// block row BEFORE the owner row takes the block row while it queues (its
+/// `FOR UPDATE` waits on nothing). The first call then holds the owner row and
+/// waits on the block row: a deadlock (1213), which `Retry` hides as a second
+/// attempt. The attempt counts catch it.
+async fn cap_and_delete_behind_a_held_owner(
+    name: &str,
+    cap_first: bool,
+) -> (Result<u64, tonic::Status>, Result<(), tonic::Status>) {
+    let w = World::fresh(name).await;
+    let id = w.create(s1(), "rules", 2048, "r").await;
+    w.count_attempts().await;
+    let mut other = connect_to(name).await;
+    let mut tx = other.begin().await.expect("begin");
+    sqlx::query(
+        "SELECT block_count FROM block_owner \
+         WHERE level = 4 AND owner_key = 'u1' AND project_key = 'acme/a' FOR UPDATE",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("held owner row");
+
+    let mut cap = cap_req(&id, 1, 4096);
+    cap.idempotency = key("kc");
+    let mut delete = delete_req(s1(), &id, 1);
+    delete.idempotency = key("kd");
+    let owner = "INSERT INTO block_owner";
+    // The second call starts only once the first waits on the owner row.
+    let cap = async {
+        if !cap_first {
+            wait_for_statements(&w, name, owner, 1).await;
+        }
+        w.try_update(cap).await.map(|meta| meta.version)
+    };
+    let delete = async {
+        if cap_first {
+            wait_for_statements(&w, name, owner, 1).await;
+        }
+        w.try_delete(delete).await.map(|_| ())
+    };
+    let commit = async {
+        wait_for_statements(&w, name, owner, 2).await;
+        tx.commit().await.expect("commit");
+    };
+    let (cap, delete, ()) = tokio::join!(cap, delete, commit);
+
+    assert_eq!(
+        w.attempts().await,
+        vec![("kc".into(), 1), ("kd".into(), 1)],
+        "each call makes one attempt: a second is a deadlock (1213) the retry hid"
+    );
+    if cap_first {
+        assert_eq!(w.block_row(&id).await, (2, 4096, "r".into(), false));
+        assert_eq!(w.owner_row(USER, U1, P_A).await, Some((1, 4096)));
+    } else {
+        assert_eq!(w.block_row(&id).await, (2, 2048, "r".into(), true));
+        assert_eq!(w.owner_row(USER, U1, P_A).await, Some((0, 0)));
+    }
+    (cap, delete)
+}
+
+/// ADR-1852, the delete's arm: a cap raise queued first on the held owner row,
+/// then a delete of the same block. The raise succeeds; the delete answers
+/// `FAILED_PRECONDITION`. Fails if `delete_once` locks the block row before
+/// the owner row (kc makes 2 attempts).
+#[tokio::test]
+async fn a_delete_queued_behind_a_cap_change_on_the_owner_row_takes_one_attempt() {
+    let (cap, delete) =
+        cap_and_delete_behind_a_held_owner("block_db_concurrency_order_delete", true).await;
+    let version = cap.expect("the cap raise is granted the owner row first");
+    assert_eq!(version, 2);
+    let err = delete.expect_err("the raise moved the version");
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err:?}");
+}
+
+/// ADR-1852, the cap change's arm: a delete queued first on the held owner
+/// row, then a cap raise of the same block. The delete succeeds; the raise
+/// answers `FAILED_PRECONDITION`. Fails if the cap branch of `update_once`
+/// locks the block row before the owner row.
+#[tokio::test]
+async fn a_cap_change_queued_behind_a_delete_on_the_owner_row_takes_one_attempt() {
+    let (cap, delete) =
+        cap_and_delete_behind_a_held_owner("block_db_concurrency_order_cap", false).await;
+    delete.expect("the delete is granted the owner row first");
+    let err = cap.expect_err("the delete moved the version");
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err:?}");
 }
 
 /// Criterion 10: the delete of `rules` and a create of a second `rules` for
