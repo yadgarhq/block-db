@@ -136,6 +136,27 @@ async fn the_ladder_resolves_system_team_and_the_user_overlay() {
     );
 }
 
+/// yaadgaar 1415: a listed row carries its stored `origin`, so a SYSTEM row
+/// and a STARTER row (both level 1) are told apart in a listing.
+#[tokio::test]
+async fn a_listing_carries_the_origin_of_every_row() {
+    let w = World::fresh("block_db_ladder_list_origin").await;
+    let [user_cr, _, _] = criterion_9(&w).await;
+    let listed = w.list_all(u1()).await;
+    let system = summary(&listed, &seeded_id("system/capture-routing"));
+    let starter = summary(&listed, &seeded_id("starter/style"));
+    let governed = summary(&listed, &seeded_id("governed/team:backend/team-rules"));
+    let user = summary(&listed, &user_cr);
+    assert_eq!((system.level, system.origin), (SYSTEM, 4), "{system:?}");
+    assert_eq!((starter.level, starter.origin), (SYSTEM, 2), "{starter:?}");
+    assert_eq!((governed.level, governed.origin), (TEAM, 3), "{governed:?}");
+    assert_eq!(user.origin, 1, "{user:?}");
+    assert_eq!(
+        system.level, starter.level,
+        "level alone cannot tell them apart"
+    );
+}
+
 /// `shadowed_by` takes the highest rank, the LOWEST level number: ORG (2) over
 /// TEAM (3), and SYSTEM (1) over both. Rule 4 (two teams) reports TEAM.
 #[tokio::test]
