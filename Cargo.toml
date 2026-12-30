@@ -54,7 +54,7 @@ tonic-prost = "0.14"
 prost = "0.14"
 prost-types = "0.14"
 # The shared instrumentation seam (D67), pinned by release tag like every in-org crate.
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.2", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.4", features = ["grpc"] }
 # WHICH SIGNALS END THIS PROCESS, decided once for the estate rather than once
 # per repository (ADR-0526's pin, D19's rule). `boot::shutdown` was the fifth
 # copy of one function and the only one that did not match the other four, which
@@ -85,7 +85,7 @@ yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v
 # ADR-0854) and verifies a client certificate against
 # LISTEN_TLS_CLIENT_CA_FILE when the mode is `optional` or `required`. Default
 # features stay on: `rotate` is the watcher above.
-yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.3", features = [
+yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.4", features = [
   "serve-tls",
 ] }
 sqlx = { version = "0.9", default-features = false, features = [
@@ -110,7 +110,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # THE CALLER'S DEADLINE BOUNDS THE POOL WAIT (ADR-1019): `Deadline::of` reads
 # `grpc-timeout`, and `txn::acquire` waits no longer than the caller can still
 # use a connection. A normal dependency from B3, the first stage with handlers.
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.3" }
 # The id of a created block is `yadgar:block:<uuidv7>` (D42): time-ordered, so
 # the primary key's inserts stay local. A seeded row's id is
 # `yadgar:block:<uuidv5(NS_BLOCK, seed_key)>` (seeds plan, Identity).
