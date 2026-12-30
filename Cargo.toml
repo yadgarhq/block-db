@@ -112,8 +112,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # use a connection. A normal dependency from B3, the first stage with handlers.
 yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.2" }
 # The id of a created block is `yadgar:block:<uuidv7>` (D42): time-ordered, so
-# the primary key's inserts stay local.
-uuid = { version = "1", features = ["v7"] }
+# the primary key's inserts stay local. A seeded row's id is
+# `yadgar:block:<uuidv5(NS_BLOCK, seed_key)>` (seeds plan, Identity).
+uuid = { version = "1", features = ["v5", "v7"] }
 # `content_sha256` is the SHA-256 of the content, computed here once.
 sha2 = "0.11"
 # THE TOMBSTONE AND CLAIM SWEEPS (stage B8, ADR-1719, ADR-1721 BGQ8). The

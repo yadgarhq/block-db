@@ -63,6 +63,30 @@ fn base() -> String {
     }
 }
 
+/// A pool on a fresh, EMPTY test database `name`: no migration applied. For
+/// `tests/upgrade.rs`, which applies an older release's set first.
+pub async fn bare_pool(name: &str) -> MySqlPool {
+    assert_test_db_name(name);
+    let mut root = sqlx::MySqlConnection::connect(&dsn())
+        .await
+        .expect("connect");
+    for stmt in [
+        format!("DROP DATABASE IF EXISTS {name}"),
+        format!("CREATE DATABASE {name}"),
+    ] {
+        // AUDIT: `name` is a literal in the calling test file, checked above.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt))
+            .execute(&mut root)
+            .await
+            .expect("ddl");
+    }
+    sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(FIXTURE_POOL_SIZE)
+        .connect(&format!("{}/{name}", base()))
+        .await
+        .expect("pool")
+}
+
 /// A second, plain connection to the test database `name`, for a test that
 /// holds a transaction open beside the service (the forced interleavings).
 pub async fn connect_to(name: &str) -> sqlx::MySqlConnection {
@@ -168,6 +192,11 @@ pub use blocks::*;
 mod sweep;
 #[allow(unused_imports)]
 pub use sweep::*;
+
+// The seeds SD-B2 helpers: declared blocks, sync requests and stored rows.
+mod sync;
+#[allow(unused_imports)]
+pub use sync::*;
 
 /// The migration lock as `main` builds it, with the chart's shipped wait.
 /// Stated in the TEST because `yadgar-store` has no default for it (ADR-0569).

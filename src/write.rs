@@ -43,7 +43,7 @@ use yadgar_store::idem::{self, Claim, ClaimTable, Claimed};
 use crate::budget::{self, Owner};
 use crate::pb::yadgar::block::v1::{CreateBlockRequest, CreateBlockResponse};
 use crate::pb::yadgar::common::v1::{Scope, Visibility};
-use crate::reach::{scope_of, ORG, SYSTEM, TEAM, USER};
+use crate::reach::{governed_arms, scope_of, RUNTIME, USER};
 use crate::read::{columns, row_to_meta};
 use crate::service::BlockDb;
 use crate::txn::{self, duplicate, Fail, Held, Retry};
@@ -188,6 +188,7 @@ async fn once(held: &mut Held, call: &Create<'_>) -> Result<CreateBlockResponse,
         level: USER,
         owner_key: &scope.user_id,
         project_key: &scope.project_id,
+        origin: RUNTIME,
     };
     budget::lock_owner(&mut tx, &owner).await?;
 
@@ -262,11 +263,12 @@ async fn name_free(
     //    lock, so a create of this owner that committed first is seen.
     let own: Option<String> = sqlx::query(
         "SELECT id FROM block
-          WHERE level = ? AND owner_key = ? AND project_key = ? AND live_name = ?",
+          WHERE level = ? AND owner_key = ? AND project_key = ? AND origin = ? AND live_name = ?",
     )
     .bind(USER)
     .bind(&scope.user_id)
     .bind(&scope.project_id)
+    .bind(RUNTIME)
     .bind(name)
     .fetch_optional(&mut **tx)
     .await?
@@ -283,8 +285,8 @@ async fn name_free(
     // 4. BQ12: a governed row of the name in the caller's reach.
     if let Some((id, level)) = governed(tx, scope, name).await? {
         let level = match level {
-            SYSTEM => "SYSTEM",
-            ORG => "ORG",
+            crate::reach::SYSTEM => "SYSTEM",
+            crate::reach::ORG => "ORG",
             _ => "TEAM",
         };
         return Err(Status::already_exists(format!(
@@ -298,24 +300,20 @@ async fn name_free(
 }
 
 /// The first live SYSTEM, ORG or caller's TEAM row of `name`, in that order.
-/// An empty team list drops the TEAM arm, never `IN ()`.
+/// A STARTER row is not governed: a USER row of its name is an overlay, which
+/// a create admits (ADR-1618, seeds SD-B2). An empty team list drops the TEAM
+/// arm, never `IN ()`.
 async fn governed(
     tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
     scope: &Scope,
     name: &str,
 ) -> Result<Option<(String, i8)>, Fail> {
-    let team_arm = if scope.team_ids.is_empty() {
-        String::new()
-    } else {
-        let holes = vec!["?"; scope.team_ids.len()].join(", ");
-        format!(" OR (level = {TEAM} AND owner_key IN ({holes}) AND project_key = '')")
-    };
-    // AUDIT: only level numbers and placeholders are interpolated.
+    // AUDIT: only level and origin numbers and placeholders are interpolated.
     let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT id, level FROM block
-          WHERE live_name = ?
-            AND ((level IN ({SYSTEM}, {ORG}) AND owner_key = '' AND project_key = ''){team_arm})
-          ORDER BY level, owner_key LIMIT 1"
+          WHERE live_name = ? AND {}
+          ORDER BY level, owner_key LIMIT 1",
+        governed_arms("", scope.team_ids.len())
     )))
     .bind(name);
     for team in &scope.team_ids {

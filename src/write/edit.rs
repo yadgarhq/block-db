@@ -19,7 +19,8 @@
 //!    Then the budget: [`budget::charge`] for a raise, [`budget::release`] for
 //!    a decrease or a delete.
 //! 3. The CAS `UPDATE block ... WHERE id = ? AND version = ? AND deleted_at IS
-//!    NULL AND level = 4 AND owner_user_id = ? AND project_key = ?`. A
+//!    NULL AND origin = 1 AND level = 4 AND owner_user_id = ? AND project_key
+//!    = ?` (`origin = 1` is seeds SD-B2's wall). A
 //!    content-only update has no step 2, so this is its only row lock and its
 //!    first read of the row. Zero rows is `FAILED_PRECONDITION` with
 //!    [`EDIT_REFUSED`], and the transaction rolls back, step 2 included.
@@ -54,7 +55,7 @@ use super::{CLAIM_TABLE, DELETE_BLOCK, UPDATE_BLOCK};
 use crate::budget::{self, Owner};
 use crate::pb::yadgar::block::v1::*;
 use crate::pb::yadgar::common::v1::Scope;
-use crate::reach::USER;
+use crate::reach::{RUNTIME, USER};
 use crate::read::{columns, row_to_meta};
 use crate::service::BlockDb;
 use crate::txn::{self, check_violated, Fail, Held, Retry};
@@ -142,15 +143,17 @@ fn owner_of(scope: &Scope) -> Owner<'_> {
         level: USER,
         owner_key: &scope.user_id,
         project_key: &scope.project_id,
+        origin: RUNTIME,
     }
 }
 
-/// Push the CAS predicate.
+/// Push the CAS predicate. `origin = 1` is the seeds plan's `-db` wall (The
+/// lock 3): a seeded row matches zero rows whatever else the predicate says.
 fn push_cas(qb: &mut QueryBuilder<MySql>, t: &Target<'_>) {
     qb.push(" WHERE id = ").push_bind(t.id.to_string());
     qb.push(" AND version = ").push_bind(t.version);
     qb.push(format!(
-        " AND deleted_at IS NULL AND level = {USER} AND owner_user_id = "
+        " AND deleted_at IS NULL AND origin = {RUNTIME} AND level = {USER} AND owner_user_id = "
     ));
     qb.push_bind(t.scope.user_id.clone());
     qb.push(" AND project_key = ")

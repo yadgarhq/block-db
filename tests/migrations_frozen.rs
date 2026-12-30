@@ -14,7 +14,7 @@
 
 use yadgar_block_db::schema;
 
-const FROZEN: [(u64, &str, &str); 5] = [
+const FROZEN: [(u64, &str, &str); 10] = [
     (
         1,
         "create_block",
@@ -41,6 +41,33 @@ const FROZEN: [(u64, &str, &str); 5] = [
         5,
         "block_write_created_index",
         "b8cebacd75fb8e03207e852ddbd1157e5c7fa93e865e20cd1c76ee232b90e187",
+    ),
+    // Seeds SD-B2: `origin`, `seed_key`, their constraints, the owner budget
+    // per origin and the sync sentinel, one statement each (ADR-1099).
+    (
+        6,
+        "block_origin_columns",
+        "fb09d2f068eb810d2b35a9cd001677a855b4c4fbcc8ee766ca4430c013cb61cd",
+    ),
+    (
+        7,
+        "block_origin_constraints",
+        "96026fa59cf7d812cbbbfbb974b899e62d8171e4ce77dcdff93cc5f45120b514",
+    ),
+    (
+        8,
+        "block_owner_origin_column",
+        "44c35f785a0fd597d9909572b68936d5c274474f843b71c8ecf409b4d4f62570",
+    ),
+    (
+        9,
+        "block_owner_origin_key",
+        "0dbc0aa2e4812de99660f89d20036c193e0193ca05dd685f8da69bbc3b972ce0",
+    ),
+    (
+        10,
+        "create_block_sync_lock",
+        "d99f0a5e59019bdc234c05e0ae78a43ba67330ee561db555b8e0446ef1ca7d8e",
     ),
 ];
 

@@ -5,13 +5,17 @@
 //! ORG and SYSTEM rows. It resolves and injects nothing, and no row carries
 //! content.
 //!
-//! **`shadowed`** is set on a USER row when a live SYSTEM, ORG or caller's
-//! TEAM row of the same name exists (rules 1 to 4 of "Resolution order"),
-//! judged by name alone: governed rows have no project. It is computed per
-//! row by an `EXISTS` over the whole reach, never from the rows of the page,
-//! so a page filtered to USER, or a later page, still reports it. Only a USER
-//! row is ever shadowed: the shipped proto (`BlockSummary.shadowed`, v10.6.0)
-//! defines it for USER rows.
+//! **`shadowed` AND `shadowed_by`** are set on a USER row when a live SYSTEM
+//! (not STARTER), ORG or caller's TEAM row of the same name exists (rules 1 to
+//! 4 of "Resolution order"), judged by name alone: governed rows have no
+//! project. `shadowed_by` names the highest-ranked such level (MIN level; rule
+//! 4 reports TEAM), and `shadowed` is `shadowed_by != LEVEL_UNSPECIFIED`,
+//! derived from that ONE column, so the invariant the SD-B1 ruling states
+//! holds by construction. It is computed per row by a subquery over the whole
+//! reach ([`crate::read::shadowed_by_column`]), never from the rows of the
+//! page, so a page filtered to USER, or a later page, still reports it. Only a
+//! USER row is ever shadowed. A USER row of a STARTER row's name is an
+//! overlay, not shadowed (ADR-1618, seeds SD-B2).
 //!
 //! **KEYSET** on `(name, level, id)`: page size 0 is 50, the maximum 500
 //! (`plans/the-block-module.md`, "Behaviour"). No listing index: every arm
@@ -23,8 +27,8 @@ use yadgar_dial::Deadline;
 
 use crate::pb::yadgar::block::v1::{ListBlocksRequest, ListBlocksResponse};
 use crate::pb::yadgar::common::v1::Level;
-use crate::reach::{scope_of, Reach, ORG, SYSTEM, TEAM, USER};
-use crate::read::{columns, row_to_summary};
+use crate::reach::{scope_of, Reach, SYSTEM, USER};
+use crate::read::{columns, row_to_summary, shadowed_by_column, shadowed_by_of};
 use crate::service::BlockDb;
 use crate::txn::{self, internal};
 
@@ -102,20 +106,10 @@ impl BlockDb {
             Some(Cursor::parse(&req.page_token)?)
         };
 
-        let team_arm = if scope.team_ids.is_empty() {
-            String::new()
-        } else {
-            let holes = vec!["?"; scope.team_ids.len()].join(", ");
-            format!(" OR (g.level = {TEAM} AND g.owner_key IN ({holes}) AND g.project_key = '')")
-        };
         let mut sql = format!(
-            "SELECT {}, CAST(b.level = {USER} AND EXISTS (
-                 SELECT 1 FROM block g
-                  WHERE g.live_name = b.name AND g.level < {USER}
-                    AND ((g.level IN ({SYSTEM}, {ORG}) AND g.owner_key = '' AND g.project_key = ''){team_arm})) AS SIGNED) AS shadowed
-               FROM block b
-              WHERE {}",
+            "SELECT {}, {} FROM block b WHERE {}",
             columns("b."),
+            shadowed_by_column(scope.team_ids.len()),
             reach.predicate("b.", false)
         );
         if level.is_some() {
@@ -156,8 +150,8 @@ impl BlockDb {
         let mut blocks = Vec::with_capacity(rows.len().min(size as usize));
         for row in rows.iter().take(size as usize) {
             let mut summary = row_to_summary(row)?;
-            summary.shadowed =
-                sqlx::Row::try_get::<i64, _>(row, "shadowed").map_err(internal)? != 0;
+            summary.shadowed_by = shadowed_by_of(row)?;
+            summary.shadowed = summary.shadowed_by != 0;
             blocks.push(summary);
         }
         let next_page_token = match blocks.last() {

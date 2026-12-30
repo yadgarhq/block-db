@@ -3,8 +3,11 @@
 //! `S1` is user `u1`, project `acme/a`, teams `["t1","t2"]` and
 //! `owner_reads_own_record` stated `ON` (`plans/the-block-module.md`, B3).
 //! A "seed" is a direct SQL `INSERT` of a TEAM, ORG or SYSTEM row, owned by
-//! the seeded owner (ADR-1623), with an empty `project_key`: no RPC writes
-//! such a row.
+//! the seeded owner (ADR-1623), with an empty `project_key`. Since seeds SD-B2
+//! the engine's `CHECK`s hold such a row to an `origin` and a seed key, so a
+//! seed carries both: SYSTEM is origin 4 and `system/<name>`, ORG and TEAM are
+//! origin 3 and `governed/org/<name>` or `governed/team:<team>/<name>`.
+//! `SyncBlocks` (`tests/support/sync.rs`) is the only RPC that writes one.
 
 use sqlx::Row as _;
 use tonic::{Request, Status};
@@ -208,6 +211,31 @@ impl World {
     /// id for a TEAM row and ignored otherwise. Returns the URN.
     pub async fn seed(&self, level: i32, team: &str, name: &str, content: &str) -> String {
         assert!(level != USER, "a seed is a governed row");
+        let (origin, seed_key) = match level {
+            SYSTEM => (4, format!("system/{name}")),
+            ORG => (3, format!("governed/org/{name}")),
+            _ => (3, format!("governed/team:{team}/{name}")),
+        };
+        self.seed_row(level, origin, &seed_key, team, name, content)
+            .await
+    }
+
+    /// A STARTER row (origin 2, level SYSTEM), inserted by SQL.
+    pub async fn seed_starter(&self, name: &str, content: &str) -> String {
+        self.seed_row(SYSTEM, 2, &format!("starter/{name}"), "", name, content)
+            .await
+    }
+
+    /// One seeded row of `origin` with `seed_key`, inserted by SQL.
+    pub async fn seed_row(
+        &self,
+        level: i32,
+        origin: i8,
+        seed_key: &str,
+        team: &str,
+        name: &str,
+        content: &str,
+    ) -> String {
         let (owner_key, team_id, visibility) = if level == TEAM {
             (team, team, 2i8)
         } else {
@@ -217,8 +245,8 @@ impl World {
         sqlx::query(
             "INSERT INTO block (id, project_id, owner_user_id, team_id, visibility, created_by,
                                 updated_by, level, owner_key, project_key, name, byte_cap,
-                                content, content_bytes, content_sha256)
-             VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 2048, ?, ?, UNHEX(SHA2(?, 256)))",
+                                content, content_bytes, content_sha256, origin, seed_key)
+             VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 2048, ?, ?, UNHEX(SHA2(?, 256)), ?, ?)",
         )
         .bind(&id)
         .bind(yadgar_store::SYSTEM_USER_ID)
@@ -232,6 +260,8 @@ impl World {
         .bind(content)
         .bind(content.len() as u32)
         .bind(content)
+        .bind(origin)
+        .bind(seed_key)
         .execute(&self.pool)
         .await
         .expect("seed");
@@ -350,7 +380,8 @@ impl World {
             .get("n")
     }
 
-    /// `(block_count, cap_bytes)` of one owner row, if it exists.
+    /// `(block_count, cap_bytes)` of one USER (origin 1) owner row, if it
+    /// exists.
     pub async fn owner_row(
         &self,
         level: i32,
@@ -359,7 +390,7 @@ impl World {
     ) -> Option<(u32, u32)> {
         sqlx::query(
             "SELECT block_count, cap_bytes FROM block_owner
-              WHERE level = ? AND owner_key = ? AND project_key = ?",
+              WHERE level = ? AND owner_key = ? AND project_key = ? AND origin = 1",
         )
         .bind(level as i8)
         .bind(owner_key)

@@ -5,14 +5,20 @@
 //! never fetched and then filtered.
 //!
 //! **THE ARMS BY LEVEL** (`common.v1.Level`: SYSTEM 1, ORG 2, TEAM 3, USER 4):
-//! - USER (4): the caller's own rows, `owner_key = Scope.user_id`. Get and
+//! - USER (4): the caller's own runtime rows, `origin = 1` and
+//!   `owner_key = Scope.user_id`. `U0` owns every seeded row (ADR-1623), but
+//!   no seeded row is at level 4 (`ck_block_origin_level`), and the
+//!   `origin = 1` clause states it here too, so a scope whose user is `U0`
+//!   reads no seeded row through this arm (seeds SD-B2). Get and
 //!   Resolve also bind `project_key = Scope.project_id` (ADR-1688: exact
 //!   project, no subtree; BQ11 under (a)). List does not: ADR-1692 lists the
 //!   caller's rows in every project.
 //! - TEAM (3): `owner_key IN (Scope.team_ids)` and an empty `project_key`.
 //!   An empty team list drops the arm, never `IN ()`.
 //! - ORG (2) and SYSTEM (1): everyone, with the empty `owner_key` and
-//!   `project_key` these rows carry.
+//!   `project_key` these rows carry. A STARTER row is at level 1 too
+//!   (seeds SD-B2): everyone reads it, and [`governed_arms`] leaves it out,
+//!   because it governs no name (ADR-1618).
 //!
 //! Every arm is a prefix of the unique key `(level, owner_key, project_key,
 //! live_name)`, with empty keys for the governed rows (#808 review).
@@ -24,13 +30,43 @@
 
 use tonic::Status;
 
-use crate::pb::yadgar::common::v1::{Level, Scope};
+use crate::pb::yadgar::common::v1::{Level, Origin, Scope};
 use crate::setting::owner_reach;
 
 pub const SYSTEM: i8 = Level::System as i8;
 pub const ORG: i8 = Level::Org as i8;
 pub const TEAM: i8 = Level::Team as i8;
 pub const USER: i8 = Level::User as i8;
+
+/// `origin` of a row the runtime API wrote: the only kind a user owns.
+pub const RUNTIME: i8 = Origin::User as i8;
+/// `origin` of a STARTER row: level SYSTEM, but ranked below every other row
+/// of its name, so it governs nothing (ADR-1618).
+pub const STARTER: i8 = Origin::Starter as i8;
+
+/// "A governed row holds this name, in the caller's reach", over `block`'s
+/// columns with `alias` before each (`"g."`, or `""`): a live SYSTEM row that
+/// is not STARTER, a live ORG row, or a live TEAM row of one of `teams` team
+/// ids. The name clause is the caller's; bind the team ids in order. An empty
+/// team list drops the TEAM arm, never `IN ()`.
+///
+/// ONE TEXT for the create's name claim (`crate::write`), `ListBlocks`'s
+/// `shadowed` and every read's `shadowed_by` (`crate::read`), so the three
+/// cannot disagree about what governs a name.
+pub fn governed_arms(alias: &str, teams: usize) -> String {
+    let a = alias;
+    let team = if teams == 0 {
+        String::new()
+    } else {
+        let holes = vec!["?"; teams].join(", ");
+        format!(" OR ({a}level = {TEAM} AND {a}owner_key IN ({holes}) AND {a}project_key = '')")
+    };
+    format!(
+        "({a}deleted_at IS NULL AND (({a}level = {SYSTEM} AND {a}origin <> {STARTER} \
+         AND {a}owner_key = '' AND {a}project_key = '') \
+         OR ({a}level = {ORG} AND {a}owner_key = '' AND {a}project_key = ''){team}))"
+    )
+}
 
 /// The scope every RPC needs. Attested by the gateway (D12), never supplied
 /// or defaulted here: an absent scope, an empty user or an empty project is
@@ -84,7 +120,8 @@ impl<'a> Reach<'a> {
             )
         };
         format!(
-            "({alias}deleted_at IS NULL AND (({alias}level = {USER} AND {alias}owner_key = ?{project}){team} \
+            "({alias}deleted_at IS NULL AND (({alias}level = {USER} AND {alias}origin = {RUNTIME} \
+             AND {alias}owner_key = ?{project}){team} \
              OR ({alias}level IN ({SYSTEM}, {ORG}) AND {alias}owner_key = '' AND {alias}project_key = '')))"
         )
     }
@@ -137,6 +174,28 @@ mod tests {
         }
         assert_eq!(reach.binds(true), ["u1", "acme/a", "t1", "t2"]);
         assert_eq!(reach.binds(false), ["u1", "t1", "t2"]);
+    }
+
+    #[test]
+    fn the_user_arm_is_runtime_rows_only() {
+        let s = scope(&[]);
+        let sql = Reach { scope: &s }.predicate("b.", false);
+        assert!(
+            sql.contains("b.level = 4 AND b.origin = 1 AND b.owner_key = ?"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn the_governed_arms_leave_starter_out() {
+        let sql = governed_arms("g.", 2);
+        assert!(sql.contains("g.level = 1 AND g.origin <> 2"), "{sql}");
+        assert!(sql.contains("g.level = 2 AND"), "{sql}");
+        assert_eq!(sql.matches('?').count(), 2, "{sql}");
+        let none = governed_arms("", 0);
+        assert!(!none.contains("IN ()"), "{none}");
+        assert!(!none.contains("level = 3"), "{none}");
+        assert_eq!(none.matches('?').count(), 0, "{none}");
     }
 
     #[test]

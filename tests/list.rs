@@ -110,11 +110,11 @@ async fn page_size_zero_is_50_and_over_500_is_500() {
     sqlx::query(
         "INSERT INTO block (id, project_id, owner_user_id, team_id, visibility, created_by,
                             updated_by, level, owner_key, project_key, name, byte_cap, content,
-                            content_bytes, content_sha256)
+                            content_bytes, content_sha256, origin, seed_key)
          WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 510)
          SELECT CONCAT('yadgar:block:00000000-0000-5000-8000-', LPAD(i, 12, '0')), '', ?, '',
                 3, ?, ?, 2, '', '', CONCAT('n', LPAD(i, 4, '0')), 1, '', 0,
-                UNHEX(SHA2('', 256))
+                UNHEX(SHA2('', 256)), 3, CONCAT('governed/org/n', LPAD(i, 4, '0'))
            FROM n",
     )
     .bind(yadgar_store::SYSTEM_USER_ID)

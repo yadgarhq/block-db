@@ -1,6 +1,8 @@
 //! The schema of stage B2 (`plans/the-block-module.md`, "Schema"):
 //! migrations 1-3 and what the engine enforces itself (D82: a contract binds
-//! where it is enforced).
+//! where it is enforced). B8 adds migrations 4 and 5, and seeds SD-B2 adds 6
+//! to 10: `origin`, `seed_key`, their `CHECK`s, the owner budget per origin
+//! and `block_sync_lock`.
 //!
 //! Every insert here goes straight to the table. B2 has no RPC that writes a
 //! row, and the point is what the ENGINE refuses, whoever the writer is.
@@ -93,9 +95,9 @@ async fn indexes(pool: &MySqlPool, table: &str) -> Vec<(String, Vec<String>, boo
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_5_with_the_three_tables() {
+async fn an_empty_database_boots_to_migration_10_with_the_four_tables() {
     let w = World::fresh("block_db_migration_boot").await;
-    assert_eq!(w.applied, 5, "migrations 1-5 apply, and no other");
+    assert_eq!(w.applied, 10, "migrations 1-10 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_name LIKE 'block%' \
@@ -104,7 +106,10 @@ async fn an_empty_database_boots_to_migration_5_with_the_three_tables() {
     .fetch_all(&w.pool)
     .await
     .expect("tables");
-    assert_eq!(tables, ["block", "block_owner", "block_write"]);
+    assert_eq!(
+        tables,
+        ["block", "block_owner", "block_sync_lock", "block_write"]
+    );
 }
 
 #[tokio::test]
@@ -137,6 +142,7 @@ async fn the_columns_have_the_planned_types() {
         ("project_key", "varchar(255)"),
         ("block_count", "int(10) unsigned"),
         ("cap_bytes", "int(10) unsigned"),
+        ("origin", "tinyint(4)"),
     ] {
         let c = column(&w.pool, "block_owner", name).await;
         assert_eq!(c.column_type, expected, "block_owner.{name}: {c:?}");
@@ -145,9 +151,10 @@ async fn the_columns_have_the_planned_types() {
 }
 
 /// The unique key and the owner's primary key: the unique key's
-/// `(level, owner_key, ...)` prefix serves B3's reads, and B8's migration 4
-/// adds `ix_block_deleted`, the `deleted_at` index the tombstone sweep reads.
-/// No other index.
+/// `(level, owner_key, project_key)` prefix serves B3's reads, B8's migration
+/// 4 adds `ix_block_deleted`, the `deleted_at` index the tombstone sweep
+/// reads, and SD-B2's migration 7 adds `uq_block_seed_key` and puts `origin`
+/// into the live-name key after that prefix. No other index.
 #[tokio::test]
 async fn the_unique_key_and_the_owner_primary_key_are_in_the_planned_order() {
     let w = World::fresh("block_db_migration_indexes").await;
@@ -159,8 +166,14 @@ async fn the_unique_key_and_the_owner_primary_key_are_in_the_planned_order() {
         .collect();
     assert_eq!(
         others.len(),
-        2,
-        "the unique key and the sweep's index beside the primary key: {block:?}"
+        3,
+        "the two unique keys and the sweep's index beside the primary key: {block:?}"
+    );
+    assert!(
+        block
+            .iter()
+            .any(|(n, c, u)| n == "uq_block_seed_key" && *u && c == &["seed_key"]),
+        "the seed key is unique: {block:?}"
     );
     assert!(
         block
@@ -169,10 +182,10 @@ async fn the_unique_key_and_the_owner_primary_key_are_in_the_planned_order() {
         "the tombstone sweep's index on (deleted_at): {block:?}"
     );
     assert!(
-        block
-            .iter()
-            .any(|(_, c, u)| *u && c == &["level", "owner_key", "project_key", "live_name"]),
-        "the unique key (level, owner_key, project_key, live_name): {block:?}"
+        block.iter().any(|(n, c, u)| n == "uq_block_live"
+            && *u
+            && c == &["level", "owner_key", "project_key", "origin", "live_name"]),
+        "the unique key (level, owner_key, project_key, origin, live_name): {block:?}"
     );
     let (pk, unique) = index_columns(&w.pool, "block", "PRIMARY").await;
     assert_eq!(pk, ["id"]);
@@ -181,10 +194,13 @@ async fn the_unique_key_and_the_owner_primary_key_are_in_the_planned_order() {
     let owner = indexes(&w.pool, "block_owner").await;
     assert_eq!(owner.len(), 1, "the primary key only: {owner:?}");
     let (pk, unique) = index_columns(&w.pool, "block_owner", "PRIMARY").await;
-    assert_eq!(pk, ["level", "owner_key", "project_key"]);
+    assert_eq!(pk, ["level", "owner_key", "project_key", "origin"]);
     assert!(unique);
 }
 
+/// A row at `level` with the origin and seed key SD-B2's `CHECK`s require of
+/// it: USER (4) is origin 1 with no key; SYSTEM (1) is origin 4 and ORG or
+/// TEAM (2, 3) origin 3, each with a key unique to `id`.
 #[allow(clippy::too_many_arguments)]
 async fn insert_block(
     pool: &MySqlPool,
@@ -196,10 +212,46 @@ async fn insert_block(
     byte_cap: i64,
     content_bytes: i64,
 ) -> Result<(), sqlx::Error> {
+    let (origin, key) = match level {
+        4 => (1, None),
+        1 => (4, Some(format!("system/{id}"))),
+        _ => (3, Some(format!("governed/org/{id}"))),
+    };
+    insert_raw(
+        pool,
+        id,
+        level,
+        origin,
+        key.as_deref(),
+        owner_key,
+        project_key,
+        name,
+        byte_cap,
+        content_bytes,
+    )
+    .await
+}
+
+/// A row with every SD-B2 column stated, for the `CHECK` tests.
+#[allow(clippy::too_many_arguments)]
+async fn insert_raw(
+    pool: &MySqlPool,
+    id: &str,
+    level: i64,
+    origin: i64,
+    seed_key: Option<&str>,
+    owner_key: &str,
+    project_key: &str,
+    name: &str,
+    byte_cap: i64,
+    content_bytes: i64,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO block (id, project_id, owner_user_id, visibility, created_by, updated_by, \
-         level, owner_key, project_key, name, byte_cap, content, content_bytes, content_sha256) \
-         VALUES (?, 'acme/a', 'u1', 1, 'u1', 'u1', ?, ?, ?, ?, ?, 'c', ?, UNHEX(SHA2('c', 256)))",
+         level, owner_key, project_key, name, byte_cap, content, content_bytes, content_sha256, \
+         origin, seed_key) \
+         VALUES (?, 'acme/a', 'u1', 1, 'u1', 'u1', ?, ?, ?, ?, ?, 'c', ?, UNHEX(SHA2('c', 256)), \
+         ?, ?)",
     )
     .bind(id)
     .bind(level)
@@ -208,6 +260,8 @@ async fn insert_block(
     .bind(name)
     .bind(byte_cap)
     .bind(content_bytes)
+    .bind(origin)
+    .bind(seed_key)
     .execute(pool)
     .await
     .map(|_| ())
@@ -495,8 +549,144 @@ async fn every_table_is_row_format_dynamic() {
     .fetch_all(&w.pool)
     .await
     .expect("tables");
-    assert_eq!(formats.len(), 3, "{formats:?}");
+    assert_eq!(formats.len(), 4, "{formats:?}");
     for (table, format) in formats {
         assert_eq!(format, "Dynamic", "{table}");
+    }
+}
+
+/// Seeds SD-B2, criterion 13: the two new columns, as the plan states them.
+#[tokio::test]
+async fn origin_and_seed_key_have_the_planned_types() {
+    let w = World::fresh("block_db_migration_origin_columns").await;
+    let origin = column(&w.pool, "block", "origin").await;
+    assert_eq!(origin.column_type, "tinyint(4)", "{origin:?}");
+    assert_eq!(origin.nullable, "NO", "{origin:?}");
+    let default: Option<String> = sqlx::query_scalar(
+        "SELECT CAST(column_default AS CHAR) FROM information_schema.columns \
+         WHERE table_schema = DATABASE() AND table_name = 'block' AND column_name = 'origin'",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .expect("default");
+    assert_eq!(default.as_deref(), Some("1"));
+
+    let key = column(&w.pool, "block", "seed_key").await;
+    assert_eq!(key.column_type, "varchar(255)", "{key:?}");
+    assert_eq!(key.nullable, "YES", "{key:?}");
+    // `utf8mb4_bin`, as the plan states, not the table's `utf8mb4_nopad_bin`:
+    // the sync admits only keys of the plan's grammar, ASCII with no space.
+    assert_eq!(key.collation.as_deref(), Some("utf8mb4_bin"), "{key:?}");
+    let (columns, unique) = index_columns(&w.pool, "block", "uq_block_seed_key").await;
+    assert_eq!(columns, ["seed_key"]);
+    assert!(unique);
+}
+
+/// Seeds SD-B2, criterion 13: the `CHECK`s (`common.v1.Level`: SYSTEM 1, ORG
+/// 2, TEAM 3, USER 4; translated from the plan's older order). Each refusal
+/// is a 4025; each legal combination is admitted.
+#[tokio::test]
+async fn the_checks_tie_origin_seed_key_and_level() {
+    let w = World::fresh("block_db_migration_origin_checks").await;
+    let refused: [(&str, i64, i64, Option<&str>); 9] = [
+        ("a USER row with a seed key", 4, 1, Some("governed/org/x")),
+        ("an origin 2 row at level 2", 2, 2, Some("starter/x")),
+        ("an origin 2 row at level 3", 3, 2, Some("starter/x")),
+        ("an origin 4 row at level 2", 2, 4, Some("system/x")),
+        ("an origin 3 row at level 1", 1, 3, Some("governed/org/x")),
+        ("an origin 3 row at level 4", 4, 3, Some("governed/org/x")),
+        ("a seeded row with no seed key", 2, 3, None),
+        ("an origin 1 row at level 2", 2, 1, None),
+        ("an origin 5 row", 1, 5, Some("x")),
+    ];
+    for (i, (what, level, origin, key)) in refused.into_iter().enumerate() {
+        let err = insert_raw(
+            &w.pool,
+            &format!("yadgar:block:r{i}"),
+            level,
+            origin,
+            key,
+            "",
+            "",
+            "n",
+            10,
+            1,
+        )
+        .await
+        .expect_err(what);
+        assert_eq!(code(&err), CHECK_FAILED, "{what}: {err}");
+    }
+    assert_eq!(count(&w.pool, "block").await, 0);
+    let admitted: [(i64, i64, &str); 5] = [
+        (1, 4, "system/n"),
+        (1, 2, "starter/n"),
+        (2, 3, "governed/org/n"),
+        (3, 3, "governed/team:backend/n"),
+        (4, 1, ""),
+    ];
+    for (i, (level, origin, key)) in admitted.into_iter().enumerate() {
+        let key = (!key.is_empty()).then_some(key);
+        insert_raw(
+            &w.pool,
+            &format!("yadgar:block:a{i}"),
+            level,
+            origin,
+            key,
+            "",
+            "",
+            "n",
+            10,
+            1,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("level {level}, origin {origin}: {e}"));
+    }
+    // One row per seed key, live or deleted.
+    let err = insert_raw(
+        &w.pool,
+        "yadgar:block:dup",
+        1,
+        4,
+        Some("system/n"),
+        "",
+        "",
+        "m",
+        10,
+        1,
+    )
+    .await
+    .expect_err("a second row of one seed key");
+    assert_eq!(code(&err), DUPLICATE, "{err}");
+}
+
+/// The sentinel table holds row 1 and no other.
+#[tokio::test]
+async fn block_sync_lock_holds_row_1_only() {
+    let w = World::fresh("block_db_migration_sync_lock").await;
+    let err = sqlx::query("INSERT INTO block_sync_lock (id) VALUES (2)")
+        .execute(&w.pool)
+        .await
+        .expect_err("row 2");
+    assert_eq!(code(&err), CHECK_FAILED, "{err}");
+    sqlx::query("INSERT INTO block_sync_lock (id) VALUES (1)")
+        .execute(&w.pool)
+        .await
+        .expect("row 1");
+}
+
+/// The owner budget is per origin: two owner rows that differ only in
+/// `origin` both stand.
+#[tokio::test]
+async fn block_owner_s_key_includes_origin() {
+    let w = World::fresh("block_db_migration_owner_origin").await;
+    for origin in [2, 4] {
+        sqlx::query(
+            "INSERT INTO block_owner (level, owner_key, project_key, origin, block_count, \
+             cap_bytes) VALUES (1, '', '', ?, 10, 16384)",
+        )
+        .bind(origin)
+        .execute(&w.pool)
+        .await
+        .unwrap_or_else(|e| panic!("origin {origin}: {e}"));
     }
 }
