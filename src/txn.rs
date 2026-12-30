@@ -27,6 +27,7 @@ use sqlx::{MySql, MySqlConnection, MySqlPool, Transaction};
 use tonic::Status;
 use yadgar_dial::{Deadline, DEADLINE_MARGIN};
 use yadgar_store::idem::IdemError;
+use yadgar_store::sqlstate::{classify, Contention};
 
 /// How many times a deadlocked transaction runs again before the call answers
 /// `UNAVAILABLE` (ADR-1616).
@@ -120,7 +121,7 @@ impl Drop for Held {
 
 /// Why one attempt at a write transaction failed.
 pub enum Fail {
-    /// Error 1213: the engine rolled the transaction back; it may run again.
+    /// Error 1213 or 1020: the engine rolled the transaction back; it may run again.
     Deadlock(sqlx::Error),
     /// The call's answer.
     Answer(Status),
@@ -206,7 +207,7 @@ pub fn internal(e: sqlx::Error) -> Status {
         tracing::warn!(error = %e, "block-db pool exhausted; the caller may retry");
         return Status::unavailable("no connection was free in time — retry");
     }
-    if deadlocked(&e) || number(&e) == Some(1205) {
+    if classify(&e).is_some() {
         tracing::warn!(error = %e, "block-db lock contention; the caller may retry");
         return Status::unavailable("the store is contended — retry");
     }
@@ -215,12 +216,10 @@ pub fn internal(e: sqlx::Error) -> Status {
 }
 
 /// Whether `e` is a deadlock the engine broke by rolling this transaction
-/// back (MariaDB 1213, SQLSTATE 40001).
+/// back (MariaDB 1213, or 1020, a snapshot conflict). The mapping is
+/// `yadgar_store::sqlstate::classify` (ADR-1616).
 pub fn deadlocked(e: &sqlx::Error) -> bool {
-    let Some(db) = e.as_database_error() else {
-        return false;
-    };
-    db.code().as_deref() == Some("40001") || number(e) == Some(1213)
+    classify(e) == Some(Contention::Deadlock)
 }
 
 /// Whether `e` is a duplicate key (MariaDB 1062).
