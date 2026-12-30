@@ -26,6 +26,7 @@ use tonic::Code;
 use yadgar_block_db::boot;
 use yadgar_block_db::pb::yadgar::block::v1::block_db_service_server::BlockDbServiceServer;
 use yadgar_block_db::pb::yadgar::block::v1::{SyncBlocksRequest, SyncBlocksResponse};
+use yadgar_block_db::pb::yadgar::common::v1::Scope;
 use yadgar_block_db::service::BlockDb;
 
 const SERVED_NAME: &str = "localhost";
@@ -213,6 +214,69 @@ async fn every_other_verifying_leaf_is_refused_and_nothing_is_written() {
         assert!(err.message().contains(name), "{name}: {}", err.message());
     }
     assert!(w.stored().await.is_empty());
+}
+
+/// ADR-1888: the right leaf is not enough. A scope whose `user_id` is not U0
+/// (a real user, the old seeder principal, an empty id, a near-miss, no scope
+/// at all) is refused `PERMISSION_DENIED` before any write.
+#[tokio::test]
+async fn the_right_leaf_with_a_scope_other_than_u0_is_refused_and_nothing_is_written() {
+    let w = World::fresh("block_db_sync_caller_scope_refused").await;
+    let pki = Pki::new();
+    let (port, _files) = serve("scope-refused", &pki, BlockDb::new(w.pool.clone())).await;
+    let others: [(&str, Option<Scope>); 5] = [
+        (
+            "a real user",
+            scope_with("yadgar:user:0192f0a0-0000-7000-8000-000000000042"),
+        ),
+        (
+            "the old seeder principal",
+            scope_with("yadgar:system:seeder"),
+        ),
+        ("an empty user id", scope_with("")),
+        ("a near-miss of U0", scope_with(&format!("{U0} "))),
+        ("no scope", None),
+    ];
+    for (what, scope) in others {
+        let mut req = one();
+        req.scope = scope;
+        let err = sync_over_tls(port, &pki, pki.client("block-caller"), req)
+            .await
+            .expect_err(what);
+        assert_eq!(err.code(), Code::PermissionDenied, "{what}: {err:?}");
+        assert!(
+            err.message().contains("ADR-1888"),
+            "{what}: {}",
+            err.message()
+        );
+    }
+    assert!(w.stored().await.is_empty());
+}
+
+/// ADR-1888: the U0 scope does not rescue a wrong leaf.
+#[tokio::test]
+async fn a_wrong_leaf_with_the_u0_scope_is_refused_and_nothing_is_written() {
+    let w = World::fresh("block_db_sync_caller_wrong_leaf_u0").await;
+    let pki = Pki::new();
+    let (port, _files) = serve("wrong-leaf-u0", &pki, BlockDb::new(w.pool.clone())).await;
+    for name in ["seeder-caller", "gateway-caller"] {
+        let mut req = one();
+        req.scope = scope_with(U0);
+        let err = sync_over_tls(port, &pki, pki.client(name), req)
+            .await
+            .expect_err(name);
+        assert_eq!(err.code(), Code::PermissionDenied, "{name}: {err:?}");
+    }
+    assert!(w.stored().await.is_empty());
+}
+
+/// A scope carrying only `user_id` and a request id.
+fn scope_with(user_id: &str) -> Option<Scope> {
+    Some(Scope {
+        user_id: user_id.into(),
+        request_id: "r1".into(),
+        ..Default::default()
+    })
 }
 
 /// The check runs before any connection is taken: a pool that points nowhere
