@@ -9,7 +9,7 @@
 //! back.
 //!
 //! ONE CALLER GATE, ON `SyncBlocks` ONLY (seeds SD-B2, [`crate::caller`]): it
-//! admits `block`'s leaf and nothing else. Every other RPC keeps
+//! admits `block`'s leaf with a U0 scope and nothing else (ADR-1888). Every other RPC keeps
 //! `networkPolicy.clients` (`[block]`) as its only admission rule.
 
 use sqlx::MySqlPool;
@@ -72,7 +72,7 @@ fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
 /// ONE FUNCTION DECIDES BOTH: it calls `admit`, which `sync_as` refuses on.
 fn recorded_scope(caller: Option<&str>, scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
     let claimed = tel_scope(scope);
-    if crate::caller::admit(caller).is_ok() {
+    if crate::caller::admit(caller, scope.as_ref()).is_ok() {
         return claimed;
     }
     yadgar_telemetry::observe::Scope {
@@ -244,7 +244,7 @@ mod tests {
         Some(Scope {
             request_id: "r-1".into(),
             instance_id: "i-1".into(),
-            user_id: "yadgar:system:seeder".into(),
+            user_id: yadgar_store::SYSTEM_USER_ID.into(),
             project_id: "a/claimed".into(),
             ..Default::default()
         })
@@ -261,7 +261,7 @@ mod tests {
                 &*tel.user_id,
                 &*tel.project_id
             ),
-            ("r-1", "i-1", "yadgar:system:seeder", "a/claimed")
+            ("r-1", "i-1", yadgar_store::SYSTEM_USER_ID, "a/claimed")
         );
     }
 
@@ -276,5 +276,18 @@ mod tests {
             assert_eq!(tel.project_id, "", "{caller:?}");
         }
         assert_eq!(recorded_scope(None, &None).request_id, "");
+    }
+
+    /// The right leaf with a scope that is not U0 is refused too, so it
+    /// records `request_id` only (ADR-1888): the named user is a claim.
+    #[test]
+    fn a_right_leaf_with_a_non_u0_scope_records_only_its_request_id() {
+        let mut scope = claimed();
+        scope.as_mut().unwrap().user_id = "yadgar:user:0192f0a0-0000-7000-8000-000000000042".into();
+        let tel = recorded_scope(Some(SYNC_CALLER), &scope);
+        assert_eq!(tel.request_id, "r-1");
+        assert_eq!(tel.instance_id, "");
+        assert_eq!(tel.user_id, "");
+        assert_eq!(tel.project_id, "");
     }
 }

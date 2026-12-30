@@ -94,7 +94,7 @@ impl BlockDb {
         req: SyncBlocksRequest,
         deadline: Deadline,
     ) -> Result<SyncBlocksResponse, Status> {
-        caller::admit(caller)?;
+        caller::admit(caller, req.scope.as_ref())?;
         let origin = declared::origin_of(req.origin)?;
         let mut entries = declared::validate(origin, &req.blocks)?;
         entries.sort_by(|a, b| a.seed_key.cmp(&b.seed_key));
