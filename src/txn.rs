@@ -88,11 +88,19 @@ impl Held {
     /// range lock would also cover the gap after the last NULL key, where
     /// every live create inserts its USER row, and stall live creates behind
     /// a sync. The `SET TRANSACTION` binds the next transaction only.
+    ///
+    /// Armed from BEFORE the `SET` (yaadgaar 1417): a future dropped while the
+    /// `SET` is on the wire leaves the engine holding a one-shot READ COMMITTED
+    /// that sqlx knows nothing of, so [`Held`] closes the connection instead of
+    /// returning it, exactly as for a `BEGIN` dropped on the wire.
     pub async fn begin_read_committed(&mut self) -> Result<Transaction<'_, MySql>, sqlx::Error> {
+        self.armed = true;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *self.conn)
             .await?;
-        self.begin().await
+        let tx = sqlx::Acquire::begin(&mut self.conn).await?;
+        self.armed = false;
+        Ok(tx)
     }
 
     /// The connection, for a single statement outside any transaction.

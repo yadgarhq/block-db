@@ -285,6 +285,10 @@ async fn u0_with_no_team_reads_no_team_row() {
     w.sync(sync_req(STARTER, vec![bc("starter/s")], false))
         .await
         .expect("starter");
+    // Every origin (the plan, SD-B2): the SYSTEM row too (yaadgaar 1417).
+    w.sync(sync_req(SYSTEM_ORIGIN, vec![bc("system/sys")], true))
+        .await
+        .expect("system");
     let as_u0 = scope_of(U0, P_A, &[]);
     let listed: Vec<String> = w
         .list_all(as_u0.clone())
@@ -294,6 +298,15 @@ async fn u0_with_no_team_reads_no_team_row() {
         .collect();
     let as_u2: Vec<String> = w.list_all(u2()).await.into_iter().map(|s| s.id).collect();
     assert_eq!(listed, as_u2);
+    for key in ["system/sys", "starter/s", "governed/org/o"] {
+        assert!(
+            listed.contains(&seeded_id(key)),
+            "{key} is everyone's: {listed:?}"
+        );
+    }
+    w.get(as_u0.clone(), &seeded_id("system/sys"))
+        .await
+        .expect("a SYSTEM row is in U0's reach");
     assert!(
         !listed.contains(&seeded_id("governed/team:backend/t")),
         "{listed:?}"
@@ -305,4 +318,9 @@ async fn u0_with_no_team_reads_no_team_row() {
     assert_eq!(err.code(), Code::NotFound);
     let r = w.resolve(as_u0).await.expect("resolve");
     assert!(r.blocks.iter().all(|b| b.level != TEAM), "{:?}", r.blocks);
+    assert!(
+        r.blocks.iter().any(|b| id(b) == seeded_id("system/sys")),
+        "{:?}",
+        r.blocks
+    );
 }
