@@ -5,7 +5,7 @@
 //! reach, deleted or absent is `NOT_FOUND`: the answer does not tell them
 //! apart.
 //!
-//! **`origin` AND `shadowed_by`** (seeds SD-B2, `block.proto` v13.3.0): every
+//! **`origin` AND `shadowed_by`** (seeds SD-B2, `block.proto` v13.4.0): every
 //! `Block` carries its stored `origin`. `shadowed_by` is derived on every read
 //! by [`shadowed_by_column`]: the highest-ranked level (the LOWEST
 //! `common.v1.Level` number) of a governed row of the same name in the
@@ -104,6 +104,7 @@ pub fn row_to_summary(row: &MySqlRow) -> Result<BlockSummary, Status> {
         content_bytes: row.try_get("content_bytes").map_err(internal)?,
         updated_at: timestamp(row, "updated_unix")?,
         project: row.try_get("project_key").map_err(internal)?,
+        origin: row.try_get::<i8, _>("origin").map_err(internal)? as i32,
         shadowed: false,
         shadowed_by: 0,
     })
