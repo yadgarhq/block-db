@@ -78,6 +78,20 @@ async fn a_1213_on_every_attempt_is_unavailable_after_3_restarts() {
     assert_eq!(sentinel_rows(&w).await, 0, "not even the sentinel row");
 }
 
+/// MariaDB 1020 (a snapshot conflict, SQLSTATE `HY000`) takes the 1213 budget.
+#[tokio::test]
+async fn a_1020_on_every_attempt_is_unavailable_after_3_restarts() {
+    let w = World::fresh("block_db_sync_1020_every").await;
+    rig(&w, 1020, "TRUE").await;
+    let err = w
+        .sync(sync_req(GOVERNED, one(), false))
+        .await
+        .expect_err("every attempt is refused");
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+    assert_eq!(seen(&w).await.0, 4, "the first attempt and 3 restarts");
+    assert!(w.stored().await.is_empty(), "nothing is written");
+}
+
 #[tokio::test]
 async fn a_1213_on_the_first_attempt_only_converges() {
     let w = World::fresh("block_db_sync_1213_first").await;

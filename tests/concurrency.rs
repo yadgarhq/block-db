@@ -34,6 +34,37 @@ async fn force_deadlocks(w: &World) {
     .expect("forced deadlock trigger");
 }
 
+/// The same trigger with MariaDB 1020 (`ER_CHECKREAD`, a snapshot conflict;
+/// SQLSTATE `HY000`, so only its number names it). `classify` gives it the
+/// 1213 arm (ADR-1616).
+async fn force_snapshot_conflicts(w: &World) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(
+        "CREATE TRIGGER forced_snapshot_conflict BEFORE UPDATE ON block FOR EACH ROW \
+         SIGNAL SQLSTATE 'HY000' SET MYSQL_ERRNO = 1020, MESSAGE_TEXT = 'forced snapshot conflict'",
+    ))
+    .execute(&w.pool)
+    .await
+    .expect("forced snapshot conflict trigger");
+}
+
+/// A 1020 on every attempt takes the 1213 budget: 4 attempts, then
+/// `UNAVAILABLE`, nothing written.
+#[tokio::test]
+async fn a_1020_on_every_attempt_is_unavailable_after_4_attempts() {
+    let w = World::fresh("block_db_concurrency_1020").await;
+    let id = w.create(s1(), "doomed", 2048, "g1").await;
+    w.count_attempts().await;
+    force_snapshot_conflicts(&w).await;
+
+    let mut update = update_req(&id, 1, "g2");
+    update.idempotency = key("ku");
+    let err = w.try_update(update).await.expect_err("every attempt");
+    assert_eq!(err.code(), Code::Unavailable, "{err:?}");
+
+    assert_eq!(w.attempts().await, vec![("ku".into(), 4)]);
+    assert_eq!(w.block_row(&id).await, (1, 2048, "g1".into(), false));
+}
+
 /// Criterion 9: a deadlock on every attempt answers `UNAVAILABLE` after 4
 /// attempts (#776, ruled (a)): one attempt and 3 retries. Update and delete,
 /// and the delete's budget release rolls back each time.
