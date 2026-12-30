@@ -513,3 +513,44 @@ async fn the_live_cas_matches_no_seeded_row() {
     }
     assert_eq!(w.stored().await, before, "no seeded row changed");
 }
+
+/// Mutant M1 of the SD-B2 review (yaadgaar 1417): delete the zero-out in
+/// `owners()`, the loop that visits an owner the stored rows name and the
+/// declared set no longer does. Every other sync test keeps each owner in the
+/// set, so none removes a seeded owner's LAST row. Here the second sync
+/// declares no team block, so the TEAM owner row must be set to 0 and 0, not
+/// left at the 1 and 64 the first sync wrote.
+#[tokio::test]
+async fn a_sync_that_drops_an_owner_s_last_block_zeroes_that_owner_row() {
+    let w = World::fresh("block_db_sync_zero_owner").await;
+    w.sync(sync_req(
+        GOVERNED,
+        vec![bc("governed/org/a"), bc("governed/team:backend/t")],
+        false,
+    ))
+    .await
+    .expect("first sync");
+    assert_eq!(
+        w.owner_rows().await,
+        vec![
+            (2, 3, String::new(), String::new(), 1, 64),
+            (3, 3, BACKEND.to_string(), String::new(), 1, 64),
+        ],
+        "the first sync counts both owners"
+    );
+
+    // Exactly half of the 2 live rows: the guard (ADR-1706) admits it.
+    let r = w
+        .sync(sync_req(GOVERNED, vec![bc("governed/org/a")], false))
+        .await
+        .expect("second sync");
+    assert_eq!(counts(&r), (0, 0, 0, 1, 1, 1));
+    assert_eq!(
+        w.owner_rows().await,
+        vec![
+            (2, 3, String::new(), String::new(), 1, 64),
+            (3, 3, BACKEND.to_string(), String::new(), 0, 0),
+        ],
+        "the team owner row stays, at 0 and 0"
+    );
+}
