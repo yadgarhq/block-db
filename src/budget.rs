@@ -1,7 +1,11 @@
 //! The owner budget (ADR-1689) and the owner row lock.
 //!
-//! For one `(level, owner_key, project_key)`: at most [`MAX_BLOCKS`] live
-//! blocks, and the sum of their `byte_cap` at most [`MAX_CAP_BYTES`] bytes.
+//! For one `(level, owner_key, project_key, origin)`: at most [`MAX_BLOCKS`]
+//! live blocks, and the sum of their `byte_cap` at most [`MAX_CAP_BYTES`]
+//! bytes. `origin` joined the key in seeds SD-B2 (migration 9): a SYSTEM and a
+//! STARTER owner share level 1 and the empty keys, and each has its own
+//! budget. Every runtime path here names a USER owner, origin 1; `SyncBlocks`
+//! keeps the seeded owners' rows (`crate::sync`).
 //! The check is on caps, not on content, so only a create or a cap change can
 //! fail it.
 //!
@@ -43,18 +47,21 @@ pub struct Owner<'a> {
     pub level: i8,
     pub owner_key: &'a str,
     pub project_key: &'a str,
+    /// `common.v1.Origin`: 1 (USER) on every runtime path.
+    pub origin: i8,
 }
 
 /// Take the exclusive lock on the owner row, creating it at zero if absent.
 pub async fn lock_owner(tx: &mut Transaction<'_, MySql>, owner: &Owner<'_>) -> Result<(), Fail> {
     sqlx::query(
-        "INSERT INTO block_owner (level, owner_key, project_key, block_count, cap_bytes)
-         VALUES (?, ?, ?, 0, 0)
+        "INSERT INTO block_owner (level, owner_key, project_key, origin, block_count, cap_bytes)
+         VALUES (?, ?, ?, ?, 0, 0)
          ON DUPLICATE KEY UPDATE block_count = block_count",
     )
     .bind(owner.level)
     .bind(owner.owner_key)
     .bind(owner.project_key)
+    .bind(owner.origin)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -74,7 +81,7 @@ pub async fn charge(
 ) -> Result<(), Fail> {
     let done = sqlx::query(
         "UPDATE block_owner SET block_count = block_count + ?, cap_bytes = cap_bytes + ?
-          WHERE level = ? AND owner_key = ? AND project_key = ?
+          WHERE level = ? AND owner_key = ? AND project_key = ? AND origin = ?
             AND block_count + ? <= ? AND cap_bytes + ? <= ?",
     )
     .bind(blocks)
@@ -82,6 +89,7 @@ pub async fn charge(
     .bind(owner.level)
     .bind(owner.owner_key)
     .bind(owner.project_key)
+    .bind(owner.origin)
     .bind(blocks)
     .bind(MAX_BLOCKS)
     .bind(cap)
@@ -93,11 +101,12 @@ pub async fn charge(
     }
     let row = sqlx::query(
         "SELECT block_count, cap_bytes FROM block_owner
-          WHERE level = ? AND owner_key = ? AND project_key = ? FOR UPDATE",
+          WHERE level = ? AND owner_key = ? AND project_key = ? AND origin = ? FOR UPDATE",
     )
     .bind(owner.level)
     .bind(owner.owner_key)
     .bind(owner.project_key)
+    .bind(owner.origin)
     .fetch_one(&mut **tx)
     .await?;
     let count: u32 = row.try_get("block_count")?;
@@ -122,7 +131,7 @@ pub async fn release(
 ) -> Result<(), Fail> {
     let done = sqlx::query(
         "UPDATE block_owner SET block_count = block_count - ?, cap_bytes = cap_bytes - ?
-          WHERE level = ? AND owner_key = ? AND project_key = ?
+          WHERE level = ? AND owner_key = ? AND project_key = ? AND origin = ?
             AND block_count >= ? AND cap_bytes >= ?",
     )
     .bind(blocks)
@@ -130,6 +139,7 @@ pub async fn release(
     .bind(owner.level)
     .bind(owner.owner_key)
     .bind(owner.project_key)
+    .bind(owner.origin)
     .bind(blocks)
     .bind(cap)
     .execute(&mut **tx)

@@ -3,16 +3,19 @@
 //! STAGE B3 (`plans/the-block-module.md`) serves `CreateBlock` (`write`),
 //! `GetBlock` (`read`), `ListBlocks` (`list`) and `ResolveBlocks` (`resolve`).
 //! STAGE B4 serves `UpdateBlock` and `DeleteBlock` (`write::edit`) and
-//! `LookupWrite` (`lookup`). What a handler does HERE is read the caller's
+//! `LookupWrite` (`lookup`). Seeds SD-B2 serves `SyncBlocks` (`sync`), the one
+//! RPC proto v13.3.0 added. What a handler does HERE is read the caller's
 //! deadline (ADR-1019), start a `Call` (D67), hand off, and record what came
 //! back.
 //!
-//! NO CALLER GATE YET. No criterion names one: `networkPolicy.clients`
-//! (`[block]`) is the only admission rule.
+//! ONE CALLER GATE, ON `SyncBlocks` ONLY (seeds SD-B2, [`crate::caller`]): it
+//! admits `block`'s leaf and nothing else. Every other RPC keeps
+//! `networkPolicy.clients` (`[block]`) as its only admission rule.
 
 use sqlx::MySqlPool;
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
+use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::estimator::Class;
 use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
@@ -52,6 +55,29 @@ fn tel_scope(scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
         instance_id: field(|s| &s.instance_id),
         user_id: field(|s| &s.user_id),
         project_id: field(|s| &s.project_id),
+    }
+}
+
+/// The scope D67 records for a `SyncBlocks` call (the estate's answer to
+/// ledger 1580 is project-db's `recorded_scope`, yaadgaar 630; agent-prompt-db
+/// took it in yaadgaar 1412).
+///
+/// The handler starts its `Call` before [`crate::caller::admit`] runs, so a
+/// refused call is recorded too. On a refused call every identity field of the
+/// `Scope` is a claim nobody verified, and a record carrying it would
+/// attribute the refusal to the principal the caller named. So a refused call
+/// records `request_id` only: D67's join key, which is not an identity claim.
+/// An admitted call records the whole scope.
+///
+/// ONE FUNCTION DECIDES BOTH: it calls `admit`, which `sync_as` refuses on.
+fn recorded_scope(caller: Option<&str>, scope: &Option<Scope>) -> yadgar_telemetry::observe::Scope {
+    let claimed = tel_scope(scope);
+    if crate::caller::admit(caller).is_ok() {
+        return claimed;
+    }
+    yadgar_telemetry::observe::Scope {
+        request_id: claimed.request_id,
+        ..Default::default()
     }
 }
 
@@ -180,5 +206,75 @@ impl BlockDbService for BlockDb {
         )
         .await
         .map(Response::new)
+    }
+
+    async fn sync_blocks(
+        &self,
+        request: Request<SyncBlocksRequest>,
+    ) -> Result<Response<SyncBlocksResponse>, Status> {
+        // READ BEFORE THE REQUEST IS CONSUMED: the peer chain lives on the
+        // request's extensions, and `into_inner` drops them.
+        let caller = caller_common_name(&request);
+        let deadline = Deadline::of(&request);
+        let req = request.into_inner();
+        let call = Call::start(
+            SERVICE,
+            "SyncBlocks",
+            Kind::Write,
+            // THE CLAIMED SCOPE ONLY WHEN THE CALL WOULD BE ADMITTED.
+            recorded_scope(caller.as_deref(), &req.scope),
+        );
+        call.run(
+            async move { self.sync_as(caller.as_deref(), req, deadline).await },
+            |r| envelope(r, r.declared),
+            status_name,
+        )
+        .await
+        .map(Response::new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::caller::SYNC_CALLER;
+
+    /// A scope claiming every identity field, as a refused sync might.
+    fn claimed() -> Option<Scope> {
+        Some(Scope {
+            request_id: "r-1".into(),
+            instance_id: "i-1".into(),
+            user_id: "yadgar:system:seeder".into(),
+            project_id: "a/claimed".into(),
+            ..Default::default()
+        })
+    }
+
+    /// An admitted sync records its scope whole.
+    #[test]
+    fn an_admitted_sync_records_its_scope_whole() {
+        let tel = recorded_scope(Some(SYNC_CALLER), &claimed());
+        assert_eq!(
+            (
+                &*tel.request_id,
+                &*tel.instance_id,
+                &*tel.user_id,
+                &*tel.project_id
+            ),
+            ("r-1", "i-1", "yadgar:system:seeder", "a/claimed")
+        );
+    }
+
+    /// A refused sync records `request_id` and no identity claim.
+    #[test]
+    fn a_refused_sync_records_only_its_request_id() {
+        for caller in [None, Some(""), Some("seeder-caller"), Some("Block-Caller")] {
+            let tel = recorded_scope(caller, &claimed());
+            assert_eq!(tel.request_id, "r-1", "{caller:?}");
+            assert_eq!(tel.instance_id, "", "{caller:?}");
+            assert_eq!(tel.user_id, "", "{caller:?}");
+            assert_eq!(tel.project_id, "", "{caller:?}");
+        }
+        assert_eq!(recorded_scope(None, &None).request_id, "");
     }
 }

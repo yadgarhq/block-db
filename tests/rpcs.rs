@@ -1,6 +1,8 @@
 //! Every RPC of `BlockDbService` is served from B4: B3 serves create, get,
 //! list and resolve, and B4 serves update, delete and `LookupWrite`. Each
-//! refuses a request with no scope before it takes a connection.
+//! refuses a request with no scope before it takes a connection. Seeds SD-B2
+//! serves `SyncBlocks`, which refuses a caller with no client certificate
+//! before anything else.
 //!
 //! The server under test is the generated `BlockDbServiceServer` around
 //! `BlockDb`, the same pair `main` serves, on a real socket. The client
@@ -101,11 +103,26 @@ async fn answers(ch: &Channel) -> Vec<(&'static str, &'static str, (Code, String
     ]
 }
 
+/// `SyncBlocks` over a cleartext socket carries no client certificate, so the
+/// caller gate refuses it before the request is read (seeds SD-B2).
+#[tokio::test]
+async fn sync_blocks_is_served_and_refuses_a_call_with_no_certificate() {
+    let ch = serve().await;
+    let (code, message) =
+        call::<_, SyncBlocksResponse>(&ch, "SyncBlocks", SyncBlocksRequest::default()).await;
+    assert_eq!(code, Code::PermissionDenied, "{message}");
+    assert!(message.contains("block-caller"), "{message}");
+}
+
 #[tokio::test]
 async fn every_rpc_is_served() {
     let ch = serve().await;
     let answers = answers(&ch).await;
-    assert_eq!(answers.len(), 7, "BlockDbService declares seven RPCs");
+    assert_eq!(
+        answers.len(),
+        7,
+        "BlockDbService declares eight RPCs; SyncBlocks is tested on its own"
+    );
     for (method, _stage, (code, message)) in answers {
         // A request with no scope is refused before any connection is taken,
         // so the lazy pool is never dialled.

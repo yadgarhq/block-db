@@ -11,13 +11,20 @@
 //! 4. else, with two or more such TEAM rows, the name is left out and listed
 //!    in `ambiguous` with the team ids ascending (ADR-1691); a USER row of
 //!    that name does not win;
-//! 5. else the caller's USER row in this project wins (ADR-1688).
+//! 5. else the caller's USER row in this project wins (ADR-1688);
+//! 6. else the STARTER row wins (seeds SD-B2, ADR-1618): a row at level 1
+//!    whose `origin` is STARTER. It is installation-wide like a SYSTEM row but
+//!    ranks below every other row of its name, so a USER row of its name is an
+//!    overlay that wins for its owner only.
 //!
-//! Rule 6 (STARTER) is the seeds plan's; no B stage stores such a row.
+//! **LEVEL 1 IS SPLIT BY `origin`.** A SYSTEM row and a STARTER row share
+//! level 1 (and may share a name: the unique key includes `origin`); only the
+//! SYSTEM row is final.
 //!
-//! The winners come ordered by level, SYSTEM first, then by name, so a client
-//! that cuts the rendered section keeps the governed blocks. Nothing is
-//! refused for one name (ADR-1691) or for size (ADR-1689).
+//! The winners come ordered by rank (SYSTEM, ORG, TEAM, USER, STARTER), then
+//! by name, so a client that cuts the rendered section keeps the governed
+//! blocks; a STARTER winner sorts last although its level number is 1. Nothing
+//! is refused for one name (ADR-1691) or for size (ADR-1689).
 
 use std::collections::BTreeMap;
 
@@ -25,7 +32,7 @@ use tonic::Status;
 use yadgar_dial::Deadline;
 
 use crate::pb::yadgar::block::v1::{Ambiguous, Block, ResolveBlocksRequest, ResolveBlocksResponse};
-use crate::reach::{scope_of, Reach, ORG, SYSTEM, TEAM, USER};
+use crate::reach::{scope_of, Reach, ORG, STARTER, SYSTEM, TEAM, USER};
 use crate::read::{columns, row_to_block};
 use crate::service::BlockDb;
 use crate::txn::{self, internal};
@@ -38,6 +45,7 @@ struct Candidates {
     /// `(team_id, row)`, one per team.
     teams: Vec<(String, Block)>,
     user: Option<Block>,
+    starter: Option<Block>,
 }
 
 /// What one name resolves to.
@@ -57,7 +65,11 @@ impl Candidates {
             return Some(Outcome::Winner(b));
         }
         match self.teams.len() {
-            0 => self.user.take().map(Outcome::Winner),
+            0 => self
+                .user
+                .take()
+                .or(self.starter.take())
+                .map(Outcome::Winner),
             1 => self.teams.pop().map(|(_, b)| Outcome::Winner(b)),
             _ => {
                 let mut ids: Vec<String> = self.teams.into_iter().map(|(t, _)| t).collect();
@@ -74,7 +86,9 @@ pub fn resolve_rows(rows: Vec<Block>) -> ResolveBlocksResponse {
     for block in rows {
         let slot = by_name.entry(block.name.clone()).or_default();
         let level = block.level as i8;
-        if level == SYSTEM {
+        if level == SYSTEM && block.origin as i8 == STARTER {
+            slot.starter = Some(block);
+        } else if level == SYSTEM {
             slot.system = Some(block);
         } else if level == ORG {
             slot.org = Some(block);
@@ -99,8 +113,17 @@ pub fn resolve_rows(rows: Vec<Block>) -> ResolveBlocksResponse {
             None => {}
         }
     }
-    blocks.sort_by(|a, b| (a.level, &a.name).cmp(&(b.level, &b.name)));
+    blocks.sort_by(|a, b| (rank(a), &a.name).cmp(&(rank(b), &b.name)));
     ResolveBlocksResponse { blocks, ambiguous }
+}
+
+/// A winner's place in the answer: its level, with STARTER after USER.
+fn rank(block: &Block) -> i32 {
+    if block.level as i8 == SYSTEM && block.origin as i8 == STARTER {
+        i32::from(USER) + 1
+    } else {
+        block.level
+    }
 }
 
 impl BlockDb {
@@ -150,6 +173,13 @@ mod tests {
         }
     }
 
+    fn starter(name: &str) -> Block {
+        let mut b = block(SYSTEM, name, "");
+        b.origin = STARTER as i32;
+        b.meta.as_mut().unwrap().id = format!("s-{name}");
+        b
+    }
+
     fn ids(r: &ResolveBlocksResponse) -> Vec<&str> {
         r.blocks
             .iter()
@@ -181,6 +211,39 @@ mod tests {
         assert!(r.blocks.is_empty());
         assert_eq!(r.ambiguous.len(), 1);
         assert_eq!(r.ambiguous[0].team_ids, ["t1", "t2"]);
+    }
+
+    #[test]
+    fn starter_ranks_below_user_and_system_beats_starter() {
+        assert_eq!(
+            ids(&resolve_rows(vec![block(USER, "n", ""), starter("n")])),
+            ["4-n-"]
+        );
+        assert_eq!(ids(&resolve_rows(vec![starter("n")])), ["s-n"]);
+        assert_eq!(
+            ids(&resolve_rows(vec![starter("n"), block(SYSTEM, "n", "")])),
+            ["1-n-"]
+        );
+        assert_eq!(
+            ids(&resolve_rows(vec![starter("n"), block(TEAM, "n", "t1")])),
+            ["3-n-t1"]
+        );
+        let two = resolve_rows(vec![
+            starter("n"),
+            block(TEAM, "n", "t1"),
+            block(TEAM, "n", "t2"),
+        ]);
+        assert!(two.blocks.is_empty(), "two teams leave the name out");
+    }
+
+    #[test]
+    fn a_starter_winner_sorts_after_every_other_winner() {
+        let r = resolve_rows(vec![
+            starter("a"),
+            block(USER, "z", ""),
+            block(ORG, "m", ""),
+        ]);
+        assert_eq!(ids(&r), ["2-m-", "4-z-", "s-a"]);
     }
 
     #[test]

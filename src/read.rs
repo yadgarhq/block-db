@@ -4,6 +4,12 @@
 //! row bound to `Scope.project_id` (ADR-1688; BQ11 under (a)). A row out of
 //! reach, deleted or absent is `NOT_FOUND`: the answer does not tell them
 //! apart.
+//!
+//! **`origin` AND `shadowed_by`** (seeds SD-B2, `block.proto` v13.3.0): every
+//! `Block` carries its stored `origin`. `shadowed_by` is derived on every read
+//! by [`shadowed_by_column`]: the highest-ranked level (the LOWEST
+//! `common.v1.Level` number) of a governed row of the same name in the
+//! caller's reach, for the caller's USER row only, else `LEVEL_UNSPECIFIED`.
 
 use sqlx::mysql::MySqlRow;
 use sqlx::Row as _;
@@ -12,7 +18,7 @@ use yadgar_dial::Deadline;
 
 use crate::pb::yadgar::block::v1::{Block, BlockSummary, GetBlockRequest, GetBlockResponse};
 use crate::pb::yadgar::common::v1::Meta;
-use crate::reach::{scope_of, Reach};
+use crate::reach::{governed_arms, scope_of, Reach, USER};
 use crate::service::BlockDb;
 use crate::txn::{self, internal};
 
@@ -26,8 +32,28 @@ pub fn columns(alias: &str) -> String {
          CAST(UNIX_TIMESTAMP({a}created_at) AS SIGNED) AS created_unix, \
          CAST(UNIX_TIMESTAMP({a}updated_at) AS SIGNED) AS updated_unix, \
          {a}level, {a}owner_key, {a}project_key, {a}name, {a}byte_cap, {a}content, \
-         {a}content_bytes, {a}content_sha256"
+         {a}content_bytes, {a}content_sha256, {a}origin"
     )
+}
+
+/// `shadowed_by` as a select-list column over the outer alias `b`: for a USER
+/// row (`b.level = 4`), `MIN(level)` of the governed rows of its name in reach
+/// ([`governed_arms`] over `teams` team ids), so SYSTEM (1) beats ORG (2)
+/// beats TEAM (3); 0 (`LEVEL_UNSPECIFIED`) when none, and always 0 for a
+/// row that is not USER. Two caller teams holding the name (rule 4) report
+/// TEAM, as the SD-B1 ruling states. Bind the team ids, in order, before every
+/// other value of the statement.
+pub fn shadowed_by_column(teams: usize) -> String {
+    format!(
+        "CAST(IF(b.level = {USER}, COALESCE((SELECT MIN(g.level) FROM block g \
+         WHERE g.live_name = b.name AND {}), 0), 0) AS SIGNED) AS shadowed_by",
+        governed_arms("g.", teams)
+    )
+}
+
+/// The `shadowed_by` column [`shadowed_by_column`] selected.
+pub fn shadowed_by_of(row: &MySqlRow) -> Result<i32, Status> {
+    Ok(row.try_get::<i64, _>("shadowed_by").map_err(internal)? as i32)
 }
 
 fn timestamp(row: &MySqlRow, column: &str) -> Result<Option<prost_types::Timestamp>, Status> {
@@ -61,10 +87,13 @@ pub fn row_to_block(row: &MySqlRow) -> Result<Block, Status> {
         byte_cap: row.try_get("byte_cap").map_err(internal)?,
         content: row.try_get("content").map_err(internal)?,
         content_sha256: row.try_get("content_sha256").map_err(internal)?,
+        origin: row.try_get::<i8, _>("origin").map_err(internal)? as i32,
+        shadowed_by: 0,
     })
 }
 
-/// One row without its content. `shadowed` is the caller's to set.
+/// One row without its content. `shadowed` and `shadowed_by` are the
+/// caller's to set.
 pub fn row_to_summary(row: &MySqlRow) -> Result<BlockSummary, Status> {
     Ok(BlockSummary {
         id: row.try_get("id").map_err(internal)?,
@@ -76,6 +105,7 @@ pub fn row_to_summary(row: &MySqlRow) -> Result<BlockSummary, Status> {
         updated_at: timestamp(row, "updated_unix")?,
         project: row.try_get("project_key").map_err(internal)?,
         shadowed: false,
+        shadowed_by: 0,
     })
 }
 
@@ -88,14 +118,19 @@ impl BlockDb {
         let scope = scope_of(&req.scope)?;
         let reach = Reach::read(scope)?;
         let sql = format!(
-            "SELECT {} FROM block WHERE id = ? AND {}",
-            columns(""),
-            reach.predicate("", true)
+            "SELECT {}, {} FROM block b WHERE b.id = ? AND {}",
+            columns("b."),
+            shadowed_by_column(scope.team_ids.len()),
+            reach.predicate("b.", true)
         );
         let mut held = txn::acquire(&self.pool, deadline).await?;
-        // AUDIT: `sql` holds only this module's column list and the reach's
-        // placeholders; every value is bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&req.id);
+        // AUDIT: `sql` holds only this module's column list, level and origin
+        // numbers and placeholders; every value is bound, in text order.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for team in &scope.team_ids {
+            query = query.bind(team);
+        }
+        query = query.bind(&req.id);
         for value in reach.binds(true) {
             query = query.bind(value);
         }
@@ -104,8 +139,8 @@ impl BlockDb {
             .await
             .map_err(internal)?
             .ok_or_else(|| Status::not_found(format!("no block {:?} in reach", req.id)))?;
-        Ok(GetBlockResponse {
-            block: Some(row_to_block(&row)?),
-        })
+        let mut block = row_to_block(&row)?;
+        block.shadowed_by = shadowed_by_of(&row)?;
+        Ok(GetBlockResponse { block: Some(block) })
     }
 }

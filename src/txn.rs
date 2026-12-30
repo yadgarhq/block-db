@@ -82,6 +82,19 @@ impl Held {
         Ok(tx)
     }
 
+    /// `BEGIN` at READ COMMITTED, for `SyncBlocks` (`crate::sync`): the seeds
+    /// plan's step 2 reads at READ COMMITTED so that a `FOR UPDATE` over the
+    /// origin's `seed_key` range takes no gap lock. At REPEATABLE READ that
+    /// range lock would also cover the gap after the last NULL key, where
+    /// every live create inserts its USER row, and stall live creates behind
+    /// a sync. The `SET TRANSACTION` binds the next transaction only.
+    pub async fn begin_read_committed(&mut self) -> Result<Transaction<'_, MySql>, sqlx::Error> {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *self.conn)
+            .await?;
+        self.begin().await
+    }
+
     /// The connection, for a single statement outside any transaction.
     pub fn conn(&mut self) -> &mut MySqlConnection {
         &mut self.conn

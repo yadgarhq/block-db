@@ -13,8 +13,9 @@ D70 (how the protos get here).
 ## The service
 
 `yadgar.block.v1.BlockDbService`, vendored from `yadgarhq/proto` at the tag in
-`PROTO_VERSION`. It declares seven RPCs: `CreateBlock`, `GetBlock`,
-`ListBlocks`, `ResolveBlocks`, `UpdateBlock`, `DeleteBlock` and `LookupWrite`.
+`PROTO_VERSION`. It declares eight RPCs: `CreateBlock`, `GetBlock`,
+`ListBlocks`, `ResolveBlocks`, `UpdateBlock`, `DeleteBlock`, `LookupWrite` and
+`SyncBlocks`.
 
 **Stage B3 serves `CreateBlock`, `GetBlock`, `ListBlocks` and `ResolveBlocks`,**
 and the owner budget. **Stage B4 serves `UpdateBlock`, `DeleteBlock` and
@@ -23,20 +24,27 @@ any plain read (ADR-1852), and a cap change or a delete moves the owner budget
 in the same transaction. **Stage B8 runs two sweeps** through the shared
 `yadgar-sweep` crate on every replica: a block soft-deleted more than
 `retention.tombstoneDays` ago is erased, and a claim older than
-`retention.claimDays` is deleted (ADR-1719, ADR-1721, ADR-1841).
+`retention.claimDays` is deleted (ADR-1719, ADR-1721, ADR-1841). **Seeds SD-B2
+serves `SyncBlocks`**, the seeder's whole-set sync of one origin (SYSTEM,
+GOVERNED or STARTER), callable by `block`'s client leaf only, and reads seeded
+rows on the ADR-1618 ladder: SYSTEM, ORG, TEAM, the caller's USER row, then
+STARTER.
 
 ## The schema
 
-Three tables, one migration each, appended and never edited
-(`src/schema.rs`; `tests/migrations_frozen.rs` holds each digest). Migrations 4
-and 5 (B8) add the sweeps' indexes, `ix_block_deleted` on `block (deleted_at)`
-and `ix_block_write_created` on `block_write (created_at)`:
+Four tables, appended and never edited (`src/schema.rs`;
+`tests/migrations_frozen.rs` holds each digest). Migrations 4 and 5 (B8) add
+the sweeps' indexes, `ix_block_deleted` on `block (deleted_at)` and
+`ix_block_write_created` on `block_write (created_at)`. Migrations 6 to 10
+(seeds SD-B2) add `origin` and `seed_key` with their `CHECK`s, put `origin`
+into the live-name key and the owner key, and create `block_sync_lock`:
 
-| table         | holds                                                                                   |
-| ------------- | --------------------------------------------------------------------------------------- |
-| `block`       | one row per block; a name is unique within `(level, owner_key, project_key)` while live |
-| `block_owner` | the owner budget: at most 10 blocks and 16,384 capped bytes per owner and project       |
-| `block_write` | the idempotency claims, in the column contract of `yadgar-store`'s `idem` unit          |
+| table             | holds                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------- |
+| `block`           | one row per block; a name is unique within `(level, owner_key, project_key, origin)` while live |
+| `block_owner`     | the owner budget: at most 10 blocks and 16,384 capped bytes per owner, project and origin       |
+| `block_write`     | the idempotency claims, in the column contract of `yadgar-store`'s `idem` unit                  |
+| `block_sync_lock` | the `SyncBlocks` sentinel: row 1, created and locked by the first sync                          |
 
 ## Boot order is a decision, not wiring
 

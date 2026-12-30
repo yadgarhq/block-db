@@ -11,7 +11,12 @@
 //! audit admits a `CREATE TABLE` without a human only as class A and a
 //! non-unique `CREATE INDEX` as class B (ADR-1099), and a second statement, a
 //! `format!` or a table option other than ENGINE, CHARSET, COLLATE and COMMENT
-//! is red there.
+//! is red there. Seeds SD-B2's migrations: 6 and 8 are class C (`ADD COLUMN`
+//! with a literal default or nullable) and 10 is class A. 7 (`CHECK`s and
+//! unique keys on the shipped `block`) and 9 (`block_owner`'s primary key) are
+//! in no class, so E4 holds the SD-B2 pin for a human (ADR-1882: a `CHECK` on a
+//! shipped table is human-gated). There is no seed `INSERT`: the sync creates
+//! the sentinel row itself (`crate::sync`), so no allowlist entry is needed.
 //!
 //! EVERY TABLE IS `utf8mb4_nopad_bin` (#1107). Ids, keys, names and claim keys
 //! compare byte for byte, with no case or accent folding and no trailing-space
@@ -24,8 +29,8 @@
 //!
 //! LATER MIGRATIONS ARE APPENDED BY THEIR OWN STAGES (`plans/the-block-module.md`,
 //! "Schema"): B8 adds the indexes its two sweeps read (migrations 4 and 5); the
-//! seeds plan's SD-B2 adds `origin`, `seed_key` and `block_sync_lock`. The
-//! migration order is the merge order.
+//! seeds plan's SD-B2 adds `origin`, `seed_key` and `block_sync_lock`
+//! (migrations 6 to 10). The migration order is the merge order.
 
 use yadgar_store::migrate::{Migration, MigrationError, MigrationSet};
 
@@ -36,6 +41,11 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         block_write_claim(),
         block_deleted_index(),
         block_write_created_index(),
+        block_origin_columns(),
+        block_origin_constraints(),
+        block_owner_origin_column(),
+        block_owner_origin_key(),
+        create_block_sync_lock(),
     ])
 }
 
@@ -183,5 +193,123 @@ fn block_write_created_index() -> Migration {
         version: 5,
         name: "block_write_created_index".into(),
         sql: "CREATE INDEX IF NOT EXISTS ix_block_write_created ON block_write (created_at)".into(),
+    }
+}
+
+/// Seeds SD-B2: where a row came from (ADR-1618) and its stable name in that
+/// origin (`plans/the-seeds-module.md`, The lock 2 and Identity).
+///
+/// - `origin` is `common.v1.Origin`: USER 1, STARTER 2, GOVERNED 3, SYSTEM 4.
+///   Every existing row is a runtime row, so the literal default 1 is true of
+///   each one, and "origin <> 1" means "seeded".
+/// - `seed_key` is NULL on a USER row. It is `utf8mb4_bin`, the collation the
+///   plan states, not the table's `utf8mb4_nopad_bin`: the sync admits only
+///   keys of the plan's grammar (`crate::sync::declared`), ASCII with no space,
+///   so pad and no-pad compare them alike.
+///
+/// Class C for E4: two `ADD COLUMN`s, one `NOT NULL` with a literal default,
+/// one nullable. `IF NOT EXISTS`, because DDL is not transactional: a re-run
+/// after the columns were added and the ledger row was not is a no-op. No
+/// `ALGORITHM` or `LOCK` clause, although the plan's schema section asks for
+/// one: the class C grammar refuses both, and MariaDB 11.8 adds a column with
+/// a constant default in place (instant) by default.
+fn block_origin_columns() -> Migration {
+    Migration {
+        version: 6,
+        name: "block_origin_columns".into(),
+        sql: "ALTER TABLE block
+                  ADD COLUMN IF NOT EXISTS origin   TINYINT NOT NULL DEFAULT 1,
+                  ADD COLUMN IF NOT EXISTS seed_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL"
+            .into(),
+    }
+}
+
+/// Seeds SD-B2: what the engine holds every writer of `block` to.
+///
+/// LEVEL NUMBERS ARE `common.v1.Level` (SYSTEM 1, ORG 2, TEAM 3, USER 4), as
+/// `create_block`'s. The seeds plan writes these `CHECK`s in the older order
+/// (USER 1, SYSTEM 4); docs #1229 tracks that text. Translated:
+///
+/// - `ck_block_origin`: `origin` is 1 to 4.
+/// - `ck_block_seed_key`: `seed_key` is NULL exactly on a USER row.
+/// - `ck_block_origin_level`: a USER row exactly at level USER.
+/// - `ck_block_governed_level`: GOVERNED only at ORG or TEAM.
+/// - `ck_block_installation_level`: STARTER and SYSTEM only at level SYSTEM.
+/// - `uq_block_seed_key`: one row per seed key, live or deleted, so a re-sync
+///   addresses the same row.
+/// - `uq_block_live` gains `origin`, so a SYSTEM row and a STARTER row of one
+///   name (both level 1 with empty owner and project keys) both stand. It goes
+///   after `project_key`, so the `(level, owner_key, project_key)` prefix B3's
+///   reads use stays the key's left prefix. Dropped and re-added in this one
+///   statement, so no moment has no unique key.
+///
+/// Every existing row is a USER row (`origin` 1, level 4, NULL key), so each
+/// `CHECK` holds on the rows the engine validates as it adds it. In no E4
+/// class: E4 holds the pin for a human (ADR-1882).
+fn block_origin_constraints() -> Migration {
+    Migration {
+        version: 7,
+        name: "block_origin_constraints".into(),
+        sql: "ALTER TABLE block
+                  ADD CONSTRAINT ck_block_origin CHECK (origin BETWEEN 1 AND 4),
+                  ADD CONSTRAINT ck_block_seed_key CHECK ((origin = 1) = (seed_key IS NULL)),
+                  ADD CONSTRAINT ck_block_origin_level CHECK ((origin = 1) = (level = 4)),
+                  ADD CONSTRAINT ck_block_governed_level CHECK (origin <> 3 OR level IN (2, 3)),
+                  ADD CONSTRAINT ck_block_installation_level CHECK (origin NOT IN (2, 4) OR level = 1),
+                  ADD UNIQUE KEY uq_block_seed_key (seed_key),
+                  DROP INDEX uq_block_live,
+                  ADD UNIQUE KEY uq_block_live (level, owner_key, project_key, origin, live_name)"
+            .into(),
+    }
+}
+
+/// Seeds SD-B2: the owner budget is counted per origin (the seeds plan,
+/// "Schema per module": `block_owner`'s key gains `origin`). Every existing
+/// owner row is a USER owner, so the literal default 1 is true of each one.
+/// Class C for E4; `IF NOT EXISTS` for the reason [`block_origin_columns`]
+/// gives.
+fn block_owner_origin_column() -> Migration {
+    Migration {
+        version: 8,
+        name: "block_owner_origin_column".into(),
+        sql: "ALTER TABLE block_owner ADD COLUMN IF NOT EXISTS origin TINYINT NOT NULL DEFAULT 1"
+            .into(),
+    }
+}
+
+/// Seeds SD-B2: `block_owner`'s primary key gains `origin`, so the SYSTEM and
+/// STARTER owners, which share level 1 and the empty owner and project keys,
+/// each have their own budget of 10 blocks and 16,384 bytes. `origin` goes
+/// last, so `(level, owner_key, project_key)` stays the key's left prefix.
+/// Dropped and re-added in one statement. In no E4 class: E4 holds the pin.
+fn block_owner_origin_key() -> Migration {
+    Migration {
+        version: 9,
+        name: "block_owner_origin_key".into(),
+        sql: "ALTER TABLE block_owner
+                  DROP PRIMARY KEY,
+                  ADD PRIMARY KEY (level, owner_key, project_key, origin)"
+            .into(),
+    }
+}
+
+/// Seeds SD-B2: the sync sentinel (the plan, The sync verb 2).
+///
+/// **NO ROW IS SEEDED HERE.** `SyncBlocks` opens with
+/// `INSERT INTO block_sync_lock (id) VALUES (1) ON DUPLICATE KEY UPDATE id = id`,
+/// which takes the exclusive lock on row 1 whether it exists or not, as
+/// `budget::lock_owner` takes an owner row. A seed `INSERT` migration would be
+/// class D only once argocd's `migration_seed_allowlist.json` named it, and E4
+/// would hold it until a human did. The `CHECK` pins the one row: a sync
+/// locking row 1 would not exclude a writer that locked row 2. Class A.
+fn create_block_sync_lock() -> Migration {
+    Migration {
+        version: 10,
+        name: "create_block_sync_lock".into(),
+        sql: "CREATE TABLE IF NOT EXISTS block_sync_lock (
+                  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+                  CONSTRAINT ck_block_sync_lock_one CHECK (id = 1)
+              ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin"
+            .into(),
     }
 }
