@@ -39,9 +39,9 @@ fn the_binary_names_the_chart_keys_and_the_variables() {
 }
 
 /// Both leaves are integers with the binary's bounds, both are in
-/// `retention.required`, and the block is closed. The ROOT does not require
-/// `retention`: a values set without the block reaches the template's
-/// `required`, whose message names the full key (`scripts/tests/test_retention.py`).
+/// `retention.required`, and the block is closed. The ROOT requires
+/// `retention` (yaadgaar 1449, ADR-1851 step 3): a values set without the
+/// block is refused by the schema before any template runs.
 #[test]
 fn the_schema_requires_both_windows_with_the_binarys_bounds() {
     let s = schema();
@@ -67,6 +67,13 @@ fn the_schema_requires_both_windows_with_the_binarys_bounds() {
         .filter_map(|v| v.as_str())
         .collect();
     assert_eq!(required, ["tombstoneDays", "claimDays"]);
+    let root: Vec<&str> = s["required"]
+        .as_array()
+        .expect("root required")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(root.contains(&"retention"), "root required: {root:?}");
 }
 
 /// No key in `values.yaml`, neither `retention:` nor either leaf, as YAML: a
