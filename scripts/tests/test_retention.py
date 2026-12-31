@@ -18,6 +18,7 @@ releases (see `test_values_schema.py`).
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -91,10 +92,25 @@ def test_a_value_outside_the_bounds_is_refused_naming_the_key(key: str, value: s
     assert key in result.stderr, result.stderr
 
 
-def test_a_render_without_the_block_fails_naming_the_tombstone_key(tmp_path: Path) -> None:
+# The root `required` names `retention` (yaadgaar 1449, ADR-1851 step 3), so the
+# SCHEMA refuses a values set without the block, before any template runs. The
+# wording differs across helm releases; both shapes name the key `retention`:
+#   (3.20.2, 4.x) "at '': missing property 'retention'"
+#   (3.18.4)      "- (root): retention is required"
+SCHEMA_REFUSES_RETENTION = re.compile(
+    r"missing propert(?:y|ies)[^\n]*'retention'|\(root\): retention is required"
+)
+
+
+def test_a_render_without_the_block_is_refused_by_the_schema(tmp_path: Path) -> None:
     result = render(values=without_retention(tmp_path, None))
     assert result.returncode != 0
-    assert "retention.tombstoneDays" in result.stderr, result.stderr
+    assert SCHEMA_REFUSES_RETENTION.search(result.stderr), result.stderr
+
+
+def test_a_render_with_the_block_renders() -> None:
+    result = render()
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(("keep", "missing"), [("claimDays", "tombstoneDays"), ("tombstoneDays", "claimDays")])

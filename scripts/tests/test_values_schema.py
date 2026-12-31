@@ -412,7 +412,7 @@ def test_tls_client_auth_absent_is_refused_by_the_schema(tmp_path: Path) -> None
     """`chart/ci/values.yaml` states `clientAuth: "off"`, so absence is made
     here by rendering WITHOUT that baseline — the same bare render an adopter
     who never set the key performs."""
-    values = overlay("tls:\n  enabled: true\n", tmp_path)
+    values = overlay(RETENTION_ONLY + "tls:\n  enabled: true\n", tmp_path)
     assert_schema_refuses_client_auth(
         helm("template", "block-db", str(CHART), "--values", str(values))
     )
@@ -428,15 +428,21 @@ def test_tls_client_auth_each_mode_passes_the_schema(tmp_path: Path) -> None:
         assert result.returncode == 0, (mode, result.stderr)
 
 
-def lint(chart: Path) -> subprocess.CompletedProcess[str]:
+def lint(chart: Path, *extra: str) -> subprocess.CompletedProcess[str]:
     binary = shutil.which("helm")
     assert binary
     return subprocess.run(
-        [binary, "lint", "--strict", str(chart)], capture_output=True, text=True
+        [binary, "lint", "--strict", str(chart), *extra], capture_output=True, text=True
     )
 
 
-def test_a_bare_lint_refuses_the_missing_tls_enabled() -> None:
+# The root `required` names `retention` (yaadgaar 1449, ADR-1851 step 3). The
+# bare renders and lints below state only it, so the finding each case is about
+# stays the one the schema reports first.
+RETENTION_ONLY = "retention:\n  tombstoneDays: 30\n  claimDays: 30\n"
+
+
+def test_a_bare_lint_refuses_the_missing_tls_enabled(tmp_path: Path) -> None:
     """A bare `helm lint --strict .`, no `-f` at all — what an adopter who has
     not yet read `chart/ci/values.yaml` runs. `values.yaml` ships no default
     for `tls.enabled`, so this is the SHAPE OF THE SCHEMA'S OWN CONTRIBUTION:
@@ -447,7 +453,7 @@ def test_a_bare_lint_refuses_the_missing_tls_enabled() -> None:
     test's own mutation check — the case stays red either way (see there for
     why), so what it proves is the MESSAGE this schema keyword buys.
     """
-    result = lint(CHART)
+    result = lint(CHART, "-f", str(overlay(RETENTION_ONLY, tmp_path)))
     assert result.returncode != 0, result.stdout
     combined = result.stdout + result.stderr
     # THE STABLE WRAPPER, never the per-leaf phrase: measured identically on
@@ -499,7 +505,7 @@ def test_dropping_tls_required_degrades_the_bare_lint_message(tmp_path: Path) ->
     schema["properties"]["tls"]["required"] = []
     (copy / "values.schema.json").write_text(json.dumps(schema))
 
-    result = lint(copy)
+    result = lint(copy, "-f", str(overlay(RETENTION_ONLY, tmp_path / "values")))
     assert result.returncode != 0, (
         "removing `required: [enabled]` from `tls` was expected to STAY red, for "
         f"a worse reason: {result.stdout}{result.stderr}"
@@ -842,9 +848,11 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
 # The `server` block has ONE shape in all three -db charts (ADR-1006, yaadgaar
 # #327 ruling 3, 2026-11-03): the root requires `server`, and `server` and
 # `server.limits` are `type: object`. project-db shipped it first; iam-db and
-# block-db joined on purpose, so the three census tables agree.
+# block-db joined on purpose, so the three census tables agree. The root also
+# requires `retention` (yaadgaar 1449, ADR-1851 step 3): every consumer states
+# it, so the schema refuses its absence before any template runs.
 BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
-    "": {"required": ["server"]},
+    "": {"required": ["retention", "server"]},
     "database": {
         "type": "object",
         "required": [
