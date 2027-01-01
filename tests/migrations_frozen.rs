@@ -14,7 +14,7 @@
 
 use yadgar_block_db::schema;
 
-const FROZEN: [(u64, &str, &str); 10] = [
+const FROZEN: [(u64, &str, &str); 11] = [
     (
         1,
         "create_block",
@@ -68,6 +68,11 @@ const FROZEN: [(u64, &str, &str); 10] = [
         10,
         "create_block_sync_lock",
         "d99f0a5e59019bdc234c05e0ae78a43ba67330ee561db555b8e0446ef1ca7d8e",
+    ),
+    (
+        11,
+        "exact_seed_key",
+        "98c5d521e3af3e26e4d6c2dd9a2aee0caa6640d240f4470ea9d53a10193179a5",
     ),
 ];
 

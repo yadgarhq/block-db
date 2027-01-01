@@ -46,6 +46,7 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         block_owner_origin_column(),
         block_owner_origin_key(),
         create_block_sync_lock(),
+        exact_seed_key(),
     ])
 }
 
@@ -206,6 +207,8 @@ fn block_write_created_index() -> Migration {
 ///   plan states, not the table's `utf8mb4_nopad_bin`: the sync admits only
 ///   keys of the plan's grammar (`crate::sync::declared`), ASCII with no space,
 ///   so pad and no-pad compare them alike.
+///   (Migration 11 moves it to `utf8mb4_nopad_bin`: ADR-1808 allows
+///   `utf8mb4_bin` only where a CHECK forbids spaces.)
 ///
 /// Class C for E4: two `ADD COLUMN`s, one `NOT NULL` with a literal default,
 /// one nullable. `IF NOT EXISTS`, because DDL is not transactional: a re-run
@@ -311,5 +314,40 @@ fn create_block_sync_lock() -> Migration {
                   CONSTRAINT ck_block_sync_lock_one CHECK (id = 1)
               ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin"
             .into(),
+    }
+}
+
+/// **`seed_key` COMPARES BYTE FOR BYTE** (ADR-1808, yaadgaar #1493; the same
+/// class as task-db's migration 12, project-db's migration 10 and iam-db's
+/// migration 24).
+///
+/// Migration 6 put `seed_key` on `utf8mb4_bin`, which is PAD SPACE in
+/// MariaDB: `'system/x '` equals `'system/x'`, so `uq_block_seed_key` held
+/// them as one key and `WHERE seed_key = 'system/x '` found the `system/x`
+/// row. ADR-1808 allows `utf8mb4_bin` only where a CHECK forbids spaces; the
+/// sync's grammar (`crate::sync::declared`) is application code, so the
+/// column takes the table's `utf8mb4_nopad_bin` like every other key here.
+/// (The task's other option, a CHECK that forbids spaces, would copy the table
+/// to validate it and keep a second collation for one column.) Type,
+/// nullability and default are kept.
+///
+/// **NO ROW CAN FAIL IT.** `block` has no foreign key, and the new collation
+/// holds apart everything the old one held apart, so `uq_block_seed_key` stays
+/// unique. No CHECK compares `seed_key`'s text: `ck_block_seed_key` tests only
+/// whether it is NULL. MariaDB 11.8.9 makes the change without copying the
+/// table (`NOCOPY`: the unique index is rebuilt).
+///
+/// **SAFE TO RE-RUN, SO NO GUARD.** A MODIFY to the definition the column
+/// already has succeeds again.
+///
+/// In no E4 class (`ALTER TABLE ... MODIFY`): E4 holds the pin for a human.
+fn exact_seed_key() -> Migration {
+    Migration {
+        version: 11,
+        name: "exact_seed_key".into(),
+        sql:
+            "ALTER TABLE block
+                  MODIFY seed_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin NULL"
+                .into(),
     }
 }

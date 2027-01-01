@@ -10,10 +10,12 @@
 //! row's identity, and two entries with one `(level, owner, name)` are two
 //! entries with one seed key.
 //!
-//! **THE FULL GRAMMAR IS ENFORCED,** because `seed_key` is `utf8mb4_bin`, a
-//! PAD collation (migration 6): `<name>` is ADR-1640's
+//! **THE FULL GRAMMAR IS ENFORCED:** `<name>` is ADR-1640's
 //! `^[a-z][a-z0-9_-]{0,63}$` and `<t>` is `^[a-z][a-z0-9-]{0,62}$`, so no key
-//! holds a space and pad and no-pad compare every legal key alike.
+//! holds a space or an upper-case letter. Migration 6 put `seed_key` on
+//! `utf8mb4_bin`, a PAD collation, and this grammar was what kept it exact;
+//! migration 11 moved the column to `utf8mb4_nopad_bin`, so the column no
+//! longer depends on it.
 //!
 //! **THE OWNER BUDGET** (ADR-1689; seeds plan, The sync verb 1): the declared
 //! set IS this origin's whole set once the sync applies, so it is checked

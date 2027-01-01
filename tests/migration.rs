@@ -2,7 +2,8 @@
 //! migrations 1-3 and what the engine enforces itself (D82: a contract binds
 //! where it is enforced). B8 adds migrations 4 and 5, and seeds SD-B2 adds 6
 //! to 10: `origin`, `seed_key`, their `CHECK`s, the owner budget per origin
-//! and `block_sync_lock`.
+//! and `block_sync_lock`. Migration 11 (`seed_key` on `utf8mb4_nopad_bin`)
+//! has its own file, `tests/migration_11.rs`.
 //!
 //! Every insert here goes straight to the table. B2 has no RPC that writes a
 //! row, and the point is what the ENGINE refuses, whoever the writer is.
@@ -95,9 +96,9 @@ async fn indexes(pool: &MySqlPool, table: &str) -> Vec<(String, Vec<String>, boo
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_10_with_the_four_tables() {
+async fn an_empty_database_boots_to_migration_11_with_the_four_tables() {
     let w = World::fresh("block_db_migration_boot").await;
-    assert_eq!(w.applied, 10, "migrations 1-10 apply, and no other");
+    assert_eq!(w.applied, 11, "migrations 1-11 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT CAST(table_name AS CHAR) FROM information_schema.tables \
          WHERE table_schema = DATABASE() AND table_name LIKE 'block%' \
@@ -574,9 +575,13 @@ async fn origin_and_seed_key_have_the_planned_types() {
     let key = column(&w.pool, "block", "seed_key").await;
     assert_eq!(key.column_type, "varchar(255)", "{key:?}");
     assert_eq!(key.nullable, "YES", "{key:?}");
-    // `utf8mb4_bin`, as the plan states, not the table's `utf8mb4_nopad_bin`:
-    // the sync admits only keys of the plan's grammar, ASCII with no space.
-    assert_eq!(key.collation.as_deref(), Some("utf8mb4_bin"), "{key:?}");
+    // `utf8mb4_bin` as migration 6 shipped it; `utf8mb4_nopad_bin`, the
+    // table's, since migration 11 (ADR-1808, `tests/migration_11.rs`).
+    assert_eq!(
+        key.collation.as_deref(),
+        Some("utf8mb4_nopad_bin"),
+        "{key:?}"
+    );
     let (columns, unique) = index_columns(&w.pool, "block", "uq_block_seed_key").await;
     assert_eq!(columns, ["seed_key"]);
     assert!(unique);
